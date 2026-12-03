@@ -8,6 +8,7 @@ import com.conveyal.r5.transit.TransportNetwork;
 import org.junit.jupiter.api.Test;
 
 import java.io.File;
+import java.time.ZoneOffset;
 import java.util.BitSet;
 
 import static com.conveyal.r5.analyst.scenario.FakeGraph.buildNetwork;
@@ -68,6 +69,9 @@ public class KryoNetworkSerializerTest {
         // It and the map are keyed on street layers, which have identity equality so don't compare properly here.
         objectDiffer.ignoreFields("linkageCache", "linkageMap");
         objectDiffer.useEquals(BitSet.class);
+        // ZoneOffset instances are used in the TransitLayer time zone.
+        // Starting with Java 25 ZoneOffset has a reflection-resistant field of type AtomicReferenceArray.
+        objectDiffer.useEquals(ZoneOffset.class);
         // IntHashGrid contains unordered lists of elements in each bin. Lists are compared as ordered.
         objectDiffer.ignoreClasses(IntHashGrid.class);
         // The class ch.qos.logback.classic.Logger holds some reflection data using Java proxy objects

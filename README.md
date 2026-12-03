@@ -42,7 +42,7 @@ Database configuration variables include:
 
 Once you have configured `analysis.properties` and started MongoDB locally, you can build and run the analysis backend with `gradle runBackend`. If you have checked out a commit (such as a release tag) where you are sure all tests will pass, you can skip the tests with `gradle -x test runBackend`.
 
-You can build a single self-contained JAR file containing all the dependencies with `gradle shadowJar` and start it with `java -Xmx2g -cp build/libs/r5-vX.Y.Z-all.jar com.conveyal.analysis.BackendMain`.
+You can build a ZIP file containing the R5 JAR, the JARs of all its dependencies, and start scripts with `gradle distZip`. The ZIP file will be created at `build/distributions/r5-vX.Y.Z.zip`.
 
 Once you have this backend running, follow the instructions to start the [analysis-ui frontend](https://github.com/conveyal/analysis-ui). Once that the UI is running, you should be able to log in without authentication (using the frontend URL, e.g. http://localhost:3000). 
 

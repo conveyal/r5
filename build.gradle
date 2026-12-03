@@ -3,7 +3,6 @@ plugins {
     id 'application'
     id 'maven-publish'
     id 'com.palantir.git-version' version '2.0.0'
-    id 'com.gradleup.shadow' version '9.0.1'
 }
 
 group = 'com.conveyal'
@@ -12,7 +11,7 @@ version gitVersion()
 
 java {
     toolchain {
-        languageVersion.set(JavaLanguageVersion.of(21))
+        languageVersion.set(JavaLanguageVersion.of(25))
     }
     withSourcesJar()
 }
@@ -31,13 +30,6 @@ jar {
             'Implementation-Vendor': 'Conveyal LLC',
             'Implementation-Version': project.version
     }
-}
-
-shadowJar {
-    filesMatching("META-INF/services/**") {
-        duplicatesStrategy = DuplicatesStrategy.INCLUDE
-    }
-    mergeServiceFiles()
 }
 
 // Allow reflective access by ObjectDiffer to normally closed Java internals. Used for round-trip testing serialization.
@@ -65,12 +57,8 @@ publishing {
         }
     }
     publications {
-        // The shadow plugin automatically creates and registers a component called "shadow" for integration with this
-        // Maven publish plugin. `gradle publish` will then upload both shadow jar and simple jar to Github Packages.
-        // See https://imperceptiblethoughts.com/shadow/getting-started/#default-java-groovy-tasks
-        // To run R5 with dependencies, Conveyal does not use shadow jars anymore, only the zip distribution or runBackend.
-        // For development builds and tests we don't need to produce a shadow jar, only publish the much smaller plain
-        // jar without dependencies to Github Packages. For now, we continue to attach shadow jars to tagged releases.
+        // We publish only the plain jar without dependencies to Github Packages.
+        // To run R5 with its dependencies, use the zip distribution or the runBackend task.
         gpr(MavenPublication) {
             from(components.java)
         }
@@ -97,7 +85,7 @@ application {
     mainClass = 'com.conveyal.analysis.BackendMain'
 }
 
-// Run R5 as a local analysis backend with all dependencies on the classpath, without building a shadowJar.
+// Run R5 as a local analysis backend with all dependencies on the classpath.
 task runBackend (type: JavaExec) {
     dependsOn(build)
     maxHeapSize('7G')

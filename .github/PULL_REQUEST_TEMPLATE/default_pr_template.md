@@ -14,7 +14,7 @@ This PR [complete a one-sentence summary]
 [Summary of changed files, design notes, areas for deliberation, suggestions where reviewers should focus or how they should sequence review especially for large diffs]
 
 ## Impact of Changes
-- On analysis results: [Expected increases/decreases in travel time/accessibility, etc.]
+- On analysis results: [If increases/decreases in travel time/accessibility, etc. are expected, explain them here and add the flag **AFFECTS RESULTS**]
 - On existing codebase/other system components/API:
 - On performance:
 - On other planned changes:

@@ -120,6 +120,12 @@ public class LinkedPointSet implements Serializable {
      */
     private EgressCostTable egressCostTable;
 
+    /// Travel times of on-demand rides from pick-up stops to the points of this linkage, for
+    /// services using this linkage's street mode. Only relevant on CAR and BICYCLE linkages.
+    /// Only built when a request uses on-demand egress. Linkages for unmodified scenario street
+    /// layers leave this null and read their base linkage's table instead.
+    private OnDemandEgressTable onDemandEgressTable;
+
     /**
      * A LinkedPointSet is a PointSet that has been pre-connected to a StreetLayer in a non-destructive, reversible way.
      * These objects are long-lived and not extremely numerous, so we keep references to the objects it was built from.
@@ -294,6 +300,38 @@ public class LinkedPointSet implements Serializable {
         return getEgressCostTable(new NoopProgressListener());
     }
 
+    /// Get or lazily create an on-demand egress cost table. It may be stored on this LinkedPointSet
+    /// or on its base linkage. When a scenario has modified the street layer, that scenario's
+    /// LinkedPointSet has its own OnDemandEgressTable since its ride times can differ near the
+    /// changed streets. A linkage produced by cropping also owns its own table, since its base
+    /// linkage is for a different PointSet with different point indexes.
+    public OnDemandEgressTable getOnDemandEgressTable () {
+        LinkedPointSet owner = onDemandEgressTableOwner();
+        // Scenarios are only ever applied to base networks, never to other scenario networks, so
+        // ownership resolution needs only a single step. Fail fast if that ever changes.
+        if (owner != this && owner.onDemandEgressTableOwner() != owner) {
+            throw new IllegalStateException("On-demand egress table ownership requires more than one resolution step. "
+                + "Are scenarios being applied on top of other scenarios?");
+        }
+        synchronized (owner) {
+            if (owner.onDemandEgressTable == null) {
+                owner.onDemandEgressTable = new OnDemandEgressTable(owner);
+            }
+            return owner.onDemandEgressTable;
+        }
+    }
+
+    /// Determine which LinkedPointSet holds the on-demand egress cost table for the current
+    /// LinkedPointSet. It could be this linkage's base linkage if this linkage is an identical copy
+    /// of the base (when a scenario doesn't modify the streets), otherwise this instance.
+    private LinkedPointSet onDemandEgressTableOwner () {
+        boolean streetsUnmodified = streetLayer.isScenarioCopy() && !streetLayer.edgeStore.isExtendOnlyCopy();
+        if (streetsUnmodified && baseLinkage != null && baseLinkage.pointSet == pointSet) {
+            return baseLinkage;
+        }
+        return this;
+    }
+
     /**
      * Associate the points in this PointSet with the street vertices at the ends of the closest street edge.
      *
@@ -404,17 +442,24 @@ public class LinkedPointSet implements Serializable {
     }
 
 
+    /// When we don't want to impose a time limit when calling eval, use this constant.
+    public static final int NO_TIME_LIMIT = Integer.MAX_VALUE;
+
     @Deprecated
     public PointSetTimes eval (CostToVertexFunction travelTimeForVertex) {
         // R5 used to not differentiate between seconds and meters, preserve that behavior in this deprecated function
         // by using 1 m / s
-        return eval(travelTimeForVertex, 1000, 1000, null);
+        return eval(travelTimeForVertex, 1000, 1000, null, NO_TIME_LIMIT);
     }
 
     /// Calculate the total time needed to reach every point in this pointset (e.g. from an origin
     /// when evaluating direct, non-transit travel times). The total time includes time from origin
     /// split to vertices of destination edge, vertex of destination edge to destination split, and
     /// destination split to destination.
+    ///
+    /// The timeLimitSeconds is applied to that total time. A street search has applied a time limit
+    /// only up to the street vertices. The remaining travel along part of the destination edge and
+    /// from that edge to the destination point still needs to be constrained by the limit.
     ///
     /// @param timeToVertex   function returning the time required to reach a vertex, in seconds
     /// @param onStreetSpeed  speed at which the first/last edge is traversed, in millimeters per
@@ -423,29 +468,30 @@ public class LinkedPointSet implements Serializable {
     /// @param offStreetSpeed travel speed between the first/last edge and origin/target, in
     ///                       millimeters per second. Generally walking (we don't account for
     ///                       off-street parking not specified in OSM)
+    /// @param timeLimitSeconds max travel time allowed at destination points (or NO_TIME_LIMIT).
     /// @return wrapped int[] of travel times (in seconds) to reach the pointset points, with
     /// Integer.MAX_VALUE for unreached points.
     public PointSetTimes eval (
           CostToVertexFunction timeToVertex,
           int onStreetSpeed,
           int offStreetSpeed,
-          Split origin
+          Split origin,
+          int timeLimitSeconds
     ) {
-        return eval(timeToVertex, onStreetSpeed, offStreetSpeed, origin, null);
+        return eval(timeToVertex, onStreetSpeed, offStreetSpeed, origin, null, timeLimitSeconds);
     }
 
-    /// Like the four-argument [#eval], but clipped by the given place filter. It yields a time only
-    /// at points the filter accepts, leaving all other points unreached. Used for direct drop-off
-    /// by on-demand vehicles. Without clipping, vehicles would drive up to one block outside the
-    /// boundary. Every point is tested, so filter implementations are expected to reject quickly
-    /// (e.g. an envelope check before any real geometric work).
+    /// Like the public [#eval], but clipped by the given place filter and with no time limit.
+    /// Yields a time only at points the filter accepts, leaving all other points unreached. Used
+    /// for direct drop-off by on-demand vehicles. Without clipping, vehicles could drive one
+    /// block outside the boundary.
     public PointSetTimes evalClipped (
           CostToVertexFunction timeToVertex,
           int onStreetSpeed,
           int offStreetSpeed,
           OnDemandPlaceFilter place
     ) {
-        return eval(timeToVertex, onStreetSpeed, offStreetSpeed, null, place);
+        return eval(timeToVertex, onStreetSpeed, offStreetSpeed, null, place, NO_TIME_LIMIT);
     }
 
     /// Shared implementation for [#eval] and [#evalClipped]. Either or both of origin and place may
@@ -457,7 +503,8 @@ public class LinkedPointSet implements Serializable {
           int onStreetSpeed,
           int offStreetSpeed,
           Split origin,
-          OnDemandPlaceFilter place
+          OnDemandPlaceFilter place,
+          int timeLimitSeconds
     ) {
         int[] travelTimes = new int[edges.length];
         Arrays.fill(travelTimes, Integer.MAX_VALUE);
@@ -473,28 +520,43 @@ public class LinkedPointSet implements Serializable {
             int edgeOnStreetSpeed = (streetMode == StreetMode.CAR)
                   ? (int) (edge.getCarSpeedMetersPerSecond() * 1000)
                   : onStreetSpeed;
-            if (place != null) {
-                placeSplit.edge = edges[i];
-                placeSplit.vertex0 = edge.getFromVertex();
-                placeSplit.vertex1 = edge.getToVertex();
-                placeSplit.distance0_mm = distances0_mm[i];
-                placeSplit.distance1_mm = distances1_mm[i];
-                placeSplit.distanceToEdge_mm = distancesToEdge_mm[i];
-                if (!place.containsPoint(pointSet.getLat(i), pointSet.getLon(i), placeSplit)) {
-                    continue;
-                }
+            if (place != null && !pointWithinPlace(i, place, edge, placeSplit)) {
+                continue;
             }
+            int travelTime;
             if (origin != null && origin.edge == edges[i]) {
                 // The target point lies along the same edge as the origin
                 int onStreetDistance_mm = Math.abs(origin.distance0_mm - distances0_mm[i]);
-                travelTimes[i] = origin.distanceToEdge_mm / offStreetSpeed +
+                travelTime = origin.distanceToEdge_mm / offStreetSpeed +
                       onStreetDistance_mm / edgeOnStreetSpeed + // along street
                       distancesToEdge_mm[i] / offStreetSpeed; // from destination split point to destination
             } else {
-                travelTimes[i] = timeToPoint(timeToVertex, edge, i, edgeOnStreetSpeed, offStreetSpeed);
+                travelTime = timeToPoint(timeToVertex, edge, i, edgeOnStreetSpeed, offStreetSpeed);
+            }
+            // Like street searches at vertices and egress propagation, time must be _below_ the limit.
+            if (travelTime < timeLimitSeconds) {
+                travelTimes[i] = travelTime;
             }
         }
         return new PointSetTimes(pointSet, travelTimes);
+    }
+
+    /// Returns true when the given point of this linkage is accepted by the given place filter,
+    /// reconstructing enough of the point's linkage Split for the filter's containment test.
+    /// Returns false for unlinked points. The supplied edge cursor and Split are scratch objects
+    /// overwritten on every call. Callers testing many points can reuse them without allocation.
+    public boolean pointWithinPlace (int i, OnDemandPlaceFilter place, EdgeStore.Edge edge, Split split) {
+        if (edges[i] < 0) {
+            return false;
+        }
+        edge.seek(edges[i]);
+        split.edge = edges[i];
+        split.vertex0 = edge.getFromVertex();
+        split.vertex1 = edge.getToVertex();
+        split.distance0_mm = distances0_mm[i];
+        split.distance1_mm = distances1_mm[i];
+        split.distanceToEdge_mm = distancesToEdge_mm[i];
+        return place.containsPoint(pointSet.getLat(i), pointSet.getLon(i), split);
     }
 
     /**
@@ -513,8 +575,8 @@ public class LinkedPointSet implements Serializable {
     public int[] extendDistanceTableToPoints(TIntIntMap distanceTableToVertices, Envelope distanceTableZone) {
         return extendCostsToPoints(distanceTableToVertices::get,
                 RoutingVariable.DISTANCE_MILLIMETERS,
-                distanceTableZone,
-                null);
+                distanceTableZone);
+
     }
 
     /**
@@ -528,15 +590,13 @@ public class LinkedPointSet implements Serializable {
      * @param costToVertex method to get the travel time or distance for a given vertex id
      * @param routingVariable whether the costToVertex method returns distances (millimeters) or times (seconds)
      * @param envelopeAroundStop the envelope in FIXED POINT DEGREES within which we want to find all points.
-     * @param egressArea area served by on-demand service from this stop. If null, there are no restrictions on which
-     *                  points can be reached in the egress leg from this stop.
      * @return A packed array of (pointIndex, cost), or null if there are no reachable points. Cost units match
      * supplied sr.routingVariable
      */
     public int[] extendCostsToPoints(CostToVertexFunction costToVertex,
                                      RoutingVariable routingVariable,
-                                     Envelope envelopeAroundStop,
-                                     Geometry egressArea) {
+                                     Envelope envelopeAroundStop) {
+
         int nPoints = this.size();
         TIntIntMap costToPoint = new TIntIntHashMap(nPoints, 0.5f, Integer.MAX_VALUE, Integer.MAX_VALUE);
         Edge edge = streetLayer.edgeStore.getCursor();
@@ -548,10 +608,6 @@ public class LinkedPointSet implements Serializable {
             // An edge index of -1 for a particular point indicates that this point is unlinked.
             if (edges[p] == -1) {
                 return true; // Continue to next iteration.
-            }
-
-            if (egressArea != null && !GeometryUtils.containsPoint(egressArea, pointSet.getLon(p), pointSet.getLat(p))) {
-                return true; // Point is outside supplied area, continue to next iteration.
             }
 
             edge.seek(edges[p]);
@@ -647,19 +703,25 @@ public class LinkedPointSet implements Serializable {
      */
     private int timeToPoint(CostToVertexFunction costToVertex, Edge edge, int pointIndex, int onStreetSpeed,
                             int offStreetSpeed) {
-        int time0 = costToVertex.getCost(edge.getFromVertex());
-        int time1 = costToVertex.getCost(edge.getToVertex());
-        if (time0 == Integer.MAX_VALUE && time1 == Integer.MAX_VALUE) {
-            return Integer.MAX_VALUE;
-        } else {
-            int offStreetTime = distancesToEdge_mm[pointIndex] / offStreetSpeed;
-            time0 += distances0_mm[pointIndex] / onStreetSpeed + offStreetTime;
-            time1 += distances1_mm[pointIndex] / onStreetSpeed + offStreetTime;
-            return Math.min(handleOverflow(time0), handleOverflow(time1));
-        }
+        int offStreetSeconds = distancesToEdge_mm[pointIndex] / offStreetSpeed;
+        return Math.min(
+            timeViaVertex(costToVertex.getCost(edge.getFromVertex()),
+                distances0_mm[pointIndex], onStreetSpeed, offStreetSeconds),
+            timeViaVertex(costToVertex.getCost(edge.getToVertex()),
+                distances1_mm[pointIndex], onStreetSpeed, offStreetSeconds)
+        );
     }
 
-    private int handleOverflow (int value) {
+    /// Calculate the time in seconds to reach a point via one end vertex of its linked edge.
+    /// Returns Integer.MAX_VALUE when the vertex is unreachable or the sum overflows.
+    static int timeViaVertex (int vertexCost, int distanceAlongEdgeMm, int onStreetSpeed, int offStreetSeconds) {
+        if (vertexCost == Integer.MAX_VALUE) {
+            return Integer.MAX_VALUE;
+        }
+        return handleOverflow(vertexCost + distanceAlongEdgeMm / onStreetSpeed + offStreetSeconds);
+    }
+
+    private static int handleOverflow (int value) {
         return value < 0 ? Integer.MAX_VALUE : value;
     }
 

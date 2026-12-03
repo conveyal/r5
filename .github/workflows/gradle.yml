@@ -5,7 +5,7 @@ on:
   # Should catch merged pull requests, pushes to Conveyal PR branches, and tags.
   # The push event's ref reveals the branch name for S3 upload, unlike pull_request which sees the merge target.
   push
-  # Try to catch PRs from outside authors, which don't need to be uploaded to S3.
+  # Catch PRs against these branches from outside authors, which don't need to be uploaded to S3.
   # pull_request:
   #   branches:
   #     - dev
@@ -21,22 +21,22 @@ jobs:
         image: mongo:latest
         ports:
           - 27017:27017
-    # You can specify a docker container on which to run steps, rather than on the metal of runs-on above.
+    # You can specify a docker container on which to run steps, distinct from the runs-on above.
     # container:
     #   image: mherwig/docker-alpine-java-mongo:latest
     #   env:
     #     BUILD_TARGET:staging
     steps:
-    # Starting in v2.2 checkout action fetches all tags when fetch-depth=0, for auto-versioning.
-    - uses: actions/checkout@v3
+    # Recent versions of the checkout action fetch all tags when fetch-depth=0, for auto-versioning.
+    - uses: actions/checkout@v7
       with:
         fetch-depth: 0
-    # Java setup step completes very fast, no need to run in a preconfigured docker container.
-    - name: Set up JDK 21
-      uses: actions/setup-java@v3
+    # The Java setup step completes very fast, no need to run JDK from a preconfigured docker container.
+    - name: Set up JDK 25
+      uses: actions/setup-java@v6
       with:
         distribution: corretto
-        java-version: 21
+        java-version: 25
         cache: gradle
     - name: Show version string
       run: gradle -q printVersion | head -n1

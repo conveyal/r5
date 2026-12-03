@@ -7,7 +7,8 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.apache.http.entity.ByteArrayEntity;
+import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
 
 /**
  * A library containing static methods for working with JSON.
@@ -57,7 +58,7 @@ public abstract class JsonUtilities {
 
     /** Convert the supplied object to an HttpEntity containing its representation as JSON. */
     public static ByteArrayEntity objectToJsonHttpEntity (Object object) {
-        return new ByteArrayEntity(objectToJsonBytes(object));
+        return new ByteArrayEntity(objectToJsonBytes(object), ContentType.APPLICATION_JSON);
     }
 
     /**
@@ -66,13 +67,14 @@ public abstract class JsonUtilities {
      * deserialize into, but that field doesn't exist on the resulting Java classes; 2. R5 modificaton classes may
      * evolve, usually in a backward compatible way by adding new fields, and we want older modifications without those
      * fields to deserialize without errors.
+     * If the body cannot be parsed, this throws an unchecked exception wrapping the cause. It used to return null,
+     * which hid the cause from the caller and from the user.
      */
     public static <T> T objectFromRequestBody(spark.Request request, Class<T> classe) {
         try {
             return lenientObjectMapper.readValue(request.bodyAsBytes(), classe);
         } catch (Exception e) {
-            e.printStackTrace();
-            return null;
+            throw new RuntimeException("Could not parse the request body as " + classe.getSimpleName() + ".", e);
         }
     }
 

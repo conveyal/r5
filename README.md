@@ -53,8 +53,9 @@ In order to do development on the frontend or backend, you'll need to set up a l
 By default, IntelliJ will follow common Gradle practice and build R5 using the "Gradle wrapper" approach, in which operating-system specific scripts are run that download and install a specific version of Gradle in the projet directory. We have encountered problems with this approach where IntelliJ seems to have insufficient control over the build/run/debug cycle. IntelliJ has its own internal implementation of the Gradle build process, and in our experience this works quite smoothly and is better integrated with the debug cycle. To switch to this appraoch, in the Gradle section of the IntelliJ settings, choose "Build and run using IntelliJ IDEA" and "Run tests using IntelliJ IDEA". Below that you may also want to choose "Use Gradle from specified location" to use your local system-wide copy.
 
 ## Contributing
+As noted above, the Conveyal team aligns development efforts with our roadmap and the needs of subscribers to our hosted service. We welcome clear notes on issues and feature requests. If you are proposing specific code changes, be aware that we may revise/re-implement ideas to align with other priorities and development underway.
 
-Before contributing, sign the [Conveyal Contributor License Agreement](https://conveyal.github.io/CLA-Ledger/).
+Before contributing, make sure you sign the [Conveyal Contributor License Agreement](https://conveyal.github.io/CLA-Ledger/).
 The automated check requires current CLA coverage for every human commit author.
 
 ## Structured Commit Messages

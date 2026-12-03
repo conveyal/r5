@@ -1,3 +1,5 @@
+> Before contributing, sign the [Conveyal Contributor License Agreement](https://conveyal.github.io/CLA-Ledger/). The automated check requires current CLA coverage for every human commit author.
+
 This PR [complete a one-sentence summary]
 
 ## Motivation

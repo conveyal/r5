@@ -153,6 +153,14 @@ public class Broker implements Component {
         WorkerTags workerTags = WorkerTags.fromRegionalAnalysis(regionalAnalysis);
         Job job = new Job(templateTask, workerTags);
 
+        // Request a worker before registering the job. In the event that the request is rejected with an exception
+        // (e.g. a nonexistent worker version) the function will exit early and not leave a stalled job behind
+        // repeatedly requesting more workers. If this is a fake job for task redelivery testing, do not launch a
+        // worker as this would confuse the worker startup code with a null graph ID.
+        if (!config.testTaskRedelivery() && workerCatalog.noWorkersAvailable(job.workerCategory, config.offline())) {
+            createSingleWorker(job.workerCategory, workerTags);
+        }
+
         // Register the regional job so results received from multiple workers can be assembled into one file.
         // If any parameters fail checks here, an exception may cause this method to exit early.
         // TODO encapsulate MultiOriginAssemblers in a new Component
@@ -161,15 +169,6 @@ public class Broker implements Component {
 
         // A MultiOriginAssembler was successfully put in place. It's now safe to register and start the Job.
         jobs.put(job.workerCategory, job);
-
-        // If this is a fake job for testing, don't confuse the worker startup code below with its null graph ID.
-        if (config.testTaskRedelivery()) {
-            return;
-        }
-
-        if (workerCatalog.noWorkersAvailable(job.workerCategory, config.offline())) {
-            createSingleWorker(job.workerCategory, workerTags);
-        }
         eventBus.send(new RegionalAnalysisEvent(templateTask.jobId, STARTED).forUser(workerTags.user, workerTags.group));
     }
 

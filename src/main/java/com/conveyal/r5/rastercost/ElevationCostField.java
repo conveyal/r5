@@ -2,7 +2,7 @@ package com.conveyal.r5.rastercost;
 
 import com.conveyal.r5.streets.EdgeStore;
 import gnu.trove.list.TFloatList;
-import gnu.trove.list.TShortList;
+import gnu.trove.list.TIntList;
 import gnu.trove.list.array.TFloatArrayList;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -41,12 +41,8 @@ public class ElevationCostField implements CostField, Serializable {
     private static final Logger LOG = LoggerFactory.getLogger(ElevationCostField.class);
 
     /**
-     * This is actually independent of inputScale. It's an attempt to keep the storage of elevation data down to a
-     * reasonable size since we are keeping a profile for every edge just to facilitate splitting them. Note that
-     * vertexElevationsDecimeters is a TShortList and elevationProfilesDecimeters contains short arrays, so all our
-     * elevation measurements take half as much space as 32 bit ints or a quarter as much as double precision floats.
-     * 2^15/10 meters is enough to store all elevations outside very high mountain passes. This may be considered
-     * premature or misguided optimization, its effectiveness should be evaluated.
+     * This is actually independent of inputScale. Elevations are stored as int decimeters, not shorts: decimeters
+     * overflow a short above 3276.7 m (e.g. La Paz, Cusco), which created fake cliffs.
      */
     public static final double DECIMETERS_PER_METER = 10;
 
@@ -79,7 +75,7 @@ public class ElevationCostField implements CostField, Serializable {
      * This could be relative to the geoid or the spheroid depending on your data source.
      * It doesn't matter as long as only relative heights are used.
      */
-    public TShortList vertexElevationsDecimeters;
+    public TIntList vertexElevationsDecimeters;
 
     /** Perform the conversion from decimeters to meters. */
     private double getVertexElevationMeters (int vidx) {
@@ -90,9 +86,9 @@ public class ElevationCostField implements CostField, Serializable {
      * Vertical elevation values for points along edges. One entry for each edge PAIR. These do not include the
      * elevation of the start and end vertices, only evenly-spaced points along the interior of the edge geometry.
      * Edges that are short enough will not contain any interior points, and will have an empty array (not null).
-     * Units are decimeters, which fit in a 16-bit signed integer for all but the highest mountain roads in the world.
+     * Units are decimeters.
      */
-    public List<short[]> elevationProfilesDecimeters;
+    public List<int[]> elevationProfilesDecimeters;
 
     /**
      * For each edge in the network (not edge pair), a traversal time multiplier.
@@ -120,7 +116,7 @@ public class ElevationCostField implements CostField, Serializable {
         int endVertex = edge.getEdgeStore().toVertices.get(pairIndex);
         int i = 0;
         double prevElevationMeters = getVertexElevationMeters(startVertex);
-        for (short elevationDecimeters : elevationProfilesDecimeters.get(pairIndex)) {
+        for (int elevationDecimeters : elevationProfilesDecimeters.get(pairIndex)) {
             final double elevationMeters = elevationDecimeters / DECIMETERS_PER_METER;
             final double elevationChangeMeters = delta(prevElevationMeters, elevationMeters, invert);
             consumer.consumeElevationSegment(i, ELEVATION_SAMPLE_SPACING_METERS, elevationChangeMeters);
@@ -129,10 +125,10 @@ public class ElevationCostField implements CostField, Serializable {
             prevElevationMeters = elevationMeters;
         }
         // The remainder may be slightly larger than the normal sample spacing due to differing distance approximations.
-        if (remainingMeters >= 0 && remainingMeters <= ELEVATION_SAMPLE_SPACING_METERS + 0.5) {
+        if (remainingMeters > 0 && remainingMeters <= ELEVATION_SAMPLE_SPACING_METERS + 0.5) {
             final double elevationChangeMeters = delta(prevElevationMeters, getVertexElevationMeters(endVertex), invert);
             consumer.consumeElevationSegment(i, remainingMeters, elevationChangeMeters);
-        } else {
+        } else if (remainingMeters != 0) { // A zero-length remainder adds nothing (and would yield 0/0 = NaN).
             LOG.warn("Unexpected remainder {} m on edge of length {} m", remainingMeters, edge.getLengthM());
         }
     }

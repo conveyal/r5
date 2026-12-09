@@ -44,7 +44,8 @@ public class MinettiCalculator implements ElevationCostField.ElevationCostCalcul
     /** Return a travel time multiplier for the entire edge, a weighted sum of the factors for all segments. */
     @Override
     public double weightedElevationFactor () {
-        return weightedSum / xDistance;
+        // A zero-length edge has no segments: no change instead of 0/0 = NaN.
+        return xDistance > 0 ? weightedSum / xDistance : 1;
     }
 
     public static double minettiCwi (double dx, double dy) {

@@ -57,8 +57,9 @@ public abstract class KryoNetworkSerializer {
      */
     // Placeholder for this branch: compact geometry field layout changed (CPackedCoords) and
     // OnDemand/FlexLocation place types widened to CPolygonal. OnDemand gained a streetMode field.
+    // ElevationCostField stores elevations as int rather than short decimeters.
     // Replace with nv6 at release.
-    public static final String NETWORK_FORMAT_VERSION = "on-demand-street-mode";
+    public static final String NETWORK_FORMAT_VERSION = "elevation-int-decimeters";
 
     public static final byte[] HEADER = "R5NETWORK".getBytes();
 

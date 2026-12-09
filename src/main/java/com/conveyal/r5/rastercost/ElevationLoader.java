@@ -5,7 +5,8 @@ import com.conveyal.r5.streets.EdgeStore;
 import com.conveyal.r5.streets.StreetLayer;
 import com.conveyal.r5.streets.VertexStore;
 import com.conveyal.r5.util.LambdaCounter;
-import gnu.trove.list.array.TShortArrayList;
+import gnu.trove.list.TIntList;
+import gnu.trove.list.array.TIntArrayList;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -16,8 +17,7 @@ import java.util.stream.IntStream;
 import static com.conveyal.r5.rastercost.ElevationCostField.DECIMETERS_PER_METER;
 
 /**
- * Note that integer decimeters provide enough resolution to compactly store elevation data up to the highest
- * inhabited places in the world in 16 bit integers. If signed they will not correctly represent places below sea level.
+ * Elevations are stored as int decimeters (see ElevationCostField.DECIMETERS_PER_METER).
  *
  * Does geotools support mosaicing coverages together?
  */
@@ -25,7 +25,7 @@ public class ElevationLoader implements CostField.Loader<ElevationCostField> {
 
     private static final Logger LOG = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
 
-    public static final short[] EMPTY_SHORT_ARRAY = new short[0];
+    public static final int[] EMPTY_INT_ARRAY = new int[0];
 
     public static final double ELEVATION_SAMPLE_SPACING_METERS = 10;
 
@@ -52,7 +52,7 @@ public class ElevationLoader implements CostField.Loader<ElevationCostField> {
         final LambdaCounter vertexCounter = new LambdaCounter(LOG, streets.vertexStore.getVertexCount(), 100_000,
                 "Added elevation to {} of {} vertices.");
 
-        result.vertexElevationsDecimeters = toDecimeterTShortArrayList(
+        result.vertexElevationsDecimeters = toDecimeterTIntArrayList(
                 IntStream.range(0, streets.vertexStore.getVertexCount())
                         .parallel()
                         .mapToDouble(v -> {
@@ -61,14 +61,13 @@ public class ElevationLoader implements CostField.Loader<ElevationCostField> {
                             return rasterSampler.readElevation(vertex.getLon(), vertex.getLat());
                         }).toArray()
         );
+        warnImplausibleElevations(result.vertexElevationsDecimeters);
 
         final LambdaCounter edgeCounter = new LambdaCounter(LOG, streets.edgeStore.nEdgePairs(), 100_000,
                 "Added elevation to {} of {} edge pairs.");
 
         // Anecdotally this parallel stream approach is extremely effective. The speedup from parallelization seems to
         // far surpass any speedup from object reuse and avoiding garbage collection which are easier single-threaded.
-        // Storing these as shorts is not as effective as storing the vertex elevations as shorts because edge profiles
-        // are many small arrays, often with only a few elements.
         result.elevationProfilesDecimeters = IntStream.range(0, streets.edgeStore.nEdgePairs())
                 .parallel()
                 .mapToObj(ep -> {
@@ -87,35 +86,38 @@ public class ElevationLoader implements CostField.Loader<ElevationCostField> {
         return result;
     }
 
-    /**
-     * Although the JVM aligns objects to 8-byte boundaries, primitive values within arrays should take only their
-     * true width. Packing rounded doubles into a short array should genuinely make it 1/4 as big and keep more in cache.
-     */
-    public static TShortArrayList toDecimeterTShortArrayList (double[] doubleArray) {
-        TShortArrayList result = new TShortArrayList(doubleArray.length);
-        for (double d : doubleArray) {
-            result.add(clampToShort(Math.round(d * DECIMETERS_PER_METER)));
-        }
-        return result;
+    public static TIntArrayList toDecimeterTIntArrayList (double[] doubleArray) {
+        return new TIntArrayList(toDecimeterArray(doubleArray));
     }
 
-    public static short[] toDecimeterArray (double[] doubleArray) {
+    public static int[] toDecimeterArray (double[] doubleArray) {
         if (doubleArray.length == 0) {
-            return EMPTY_SHORT_ARRAY;
+            return EMPTY_INT_ARRAY;
         }
-        short[] result = new short[doubleArray.length];
+        int[] result = new int[doubleArray.length];
         for (int i = 0; i < doubleArray.length; i++) {
-            result[i] = clampToShort(Math.round(doubleArray[i] * DECIMETERS_PER_METER));
+            result[i] = toDecimeters(doubleArray[i]);
         }
         return result;
     }
 
-    public static short clampToShort (long l) {
-        short s = (short) l;
-        if (s != l) {
-            LOG.warn("int value overflowed short: {}", l);
+    public static int toDecimeters (double meters) {
+        return (int) Math.round(meters * DECIMETERS_PER_METER);
+    }
+
+    /**
+     * Raster no-data values (e.g. -32768 in SRTM) are not masked, and are no longer wrapped by short storage. The
+     * gradient clamps bound their effect on edge factors, but they are worth flagging. No land is below -430 m.
+     */
+    private static void warnImplausibleElevations (TIntList elevationsDecimeters) {
+        final int minPlausibleDecimeters = toDecimeters(-500);
+        int nImplausible = 0;
+        for (int i = 0; i < elevationsDecimeters.size(); i++) {
+            if (elevationsDecimeters.get(i) < minPlausibleDecimeters) nImplausible++;
         }
-        return s;
+        if (nImplausible > 0) {
+            LOG.warn("{} vertices have elevations below -500 m, probably raster no-data values.", nImplausible);
+        }
     }
 
 

@@ -18,12 +18,12 @@ permissions:
 jobs:
   check:
     name: Check contributor coverage
-    uses: conveyal/CLA-Ledger/.github/workflows/check-contributors.yml@v1.0.0
+    uses: conveyal/CLA-Ledger/.github/workflows/check-contributors.yml@v1.0.1
     with:
       ledger_repository: conveyal/CLA-Ledger
       ledger_data_ref: main
       implementation_repository: conveyal/CLA-Ledger
-      implementation_ref: v1.0.0
+      implementation_ref: v1.0.1
       signing_url: https://conveyal.github.io/CLA-Ledger/
       pr_number: ${{ inputs.pr_number || github.event.pull_request.number }}
       personalized_signing_links: true

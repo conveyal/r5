@@ -455,7 +455,7 @@ public class StreetLayerTest {
         for (int exponent : exponents) {
             int multiplier = (int) Math.pow(2, exponent);
 
-            OSM osm = new OSM(null);
+            OSM osm = OSM.newWritableInMemory();
             osm.intersectionDetection = true;
             // re-use one of our existing resources, rather than bloating the repo with a new one just for this test
             osm.readFromUrl(StreetLayerTest.class.getResource("reisterstown-via-restriction.pbf").toString());

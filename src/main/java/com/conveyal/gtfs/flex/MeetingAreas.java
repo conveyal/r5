@@ -146,7 +146,7 @@ public class MeetingAreas {
     private void addNearbyEdgeAllowingVehicle (int stopVertex, int radiusMeters, TIntIntMap area) {
         VertexStore.Vertex vertex = network.streetLayer.vertexStore.getCursor(stopVertex);
         Split split = network.streetLayer.findSplit(vertex.getLat(), vertex.getLon(),
-            StreetLayer.LINK_RADIUS_METERS, vehicleMode);
+            network.streetLayer.stopLinkRadiusMeters, vehicleMode);
         if (split == null) {
             return; // No edge allowing the vehicle mode anywhere near the stop.
         }

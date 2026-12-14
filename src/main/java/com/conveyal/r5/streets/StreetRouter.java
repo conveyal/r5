@@ -1492,7 +1492,7 @@ public class StreetRouter implements Cloneable {
     /// access search should provide a reasonable fallback.
     private void injectOriginSeed (OnDemandPlaceFilter pickUpPlace, OnDemand od, int midTime) {
         if (Double.isNaN(originLat)) return; // The search was seeded from vertices, not a point.
-        Split split = streetLayer.findSplit(originLat, originLon, StreetLayer.LINK_RADIUS_METERS, od.streetMode);
+        Split split = streetLayer.findSplit(originLat, originLon, streetLayer.pointsetLinkRadiusMeters, od.streetMode);
         if (split == null) return;
         if (!pickUpPlace.containsPoint(originLat, originLon, split)) return;
         int walkSeconds = (int) (split.distanceToEdge_mm / (profileRequest.walkSpeed * 1000));

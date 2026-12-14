@@ -2,7 +2,6 @@ package com.conveyal.r5.streets;
 
 import com.conveyal.r5.analyst.WebMercatorGridPointSet;
 import com.conveyal.r5.analyst.progress.ProgressListener;
-import com.conveyal.r5.analyst.scenario.PickupWaitTimes;
 import com.conveyal.r5.common.GeometryUtils;
 import com.conveyal.r5.profile.StreetMode;
 import com.conveyal.r5.transit.TransitLayer;
@@ -39,8 +38,17 @@ import static com.google.common.base.Preconditions.checkState;
  * Individual requests may specify lower time limits or car speeds, but these tables place hard upper limits on travel
  * time, distance, and speed. For this reason, egress searches are are more limited than searches for transit access.
  *
- * Typically there are fewer transit stops than destination grid cells, so these tables are built outward from the
- * transit stops. The tables are then transposed for actual use in propagation, where we iterate over the destinations.
+ * Typically there are fewer transit stops than destination grid cells, so these tables are built with street searches
+ * outward from the transit stops and stored in stop-major structures. Before they're first used in propagation, they
+ * are destructively transposed once into point-major order, as the propagation iterates over the destinations rather
+ * than the transit stops. The linkage remains in that form and is reused from a cache for all subsequent analyses that
+ * need the same linkage.
+ *
+ * Scenario application and geographic cropping build new tables, but for efficiency they reuse (copy) as many entries
+ * from the stop-major table of the underlying base linkage as trhey can. Those untransposed tables remain available
+ * because scenarios are applied only to networks that have never been analyzed. This is possible because every analysis
+ * runs on a scenario copy (which may be an empty no-op scenario) while the base network's linkage tables remain in their
+ * original untransposed form.
  *
  * Note that these cost tables are only needed for egress from public transit. They are not needed for a particular
  * mode if that mode is only being used for access to transit or direct travel to the destination points.
@@ -55,9 +63,9 @@ public class EgressCostTable implements Serializable {
 
     // CONSTANTS
 
-    public static final int BICYCLE_DISTANCE_LINKING_LIMIT_METERS = 5000;
+    public static final int BICYCLE_EGRESS_DISTANCE_LIMIT_METERS = 5000;
 
-    public static final int CAR_TIME_LINKING_LIMIT_SECONDS = 30 * 60;
+    public static final int CAR_EGRESS_TIME_LIMIT_SECONDS = 30 * 60;
 
     public static final int MAX_CAR_SPEED_METERS_PER_SECOND = 22; // ~80 kilometers per hour
 
@@ -79,7 +87,9 @@ public class EgressCostTable implements Serializable {
 
     /**
      * For each transit stop, the distances or times (i.e. "costs") to all nearby PointSet points as a flattened
-     * sequence of (point_index, cost) pairs. This is not final to allow it to be nulled when we transpose the table.
+     * sequence of (point_index, cost) pairs. This field is nulled by the destructive transposition step that prepares
+     * the table for use in propagation. A null value therefore does not mean the table was never built; it means the
+     * table has already been used and only the transposed form remains.
      */
     public List<int[]> stopToPointLinkageCostTables;
 
@@ -101,13 +111,6 @@ public class EgressCostTable implements Serializable {
      */
     private transient List<TIntIntMap> pointToStopLinkageCostTables;
 
-    /**
-     * For each transit stop, extra seconds to wait due to a pickup delay modification (e.g. for autonomous vehicle,
-     * scooter pickup, etc.). We track this separately so the egress time limit can exclude waiting time.
-     *
-     * Should remain null if there is not a pickup delay modification applied for this streetmode.
-     */
-    public int[] egressStopDelaysSeconds;
 
     /**
      * Build an EgressCostTable for the given LinkedPointSet.
@@ -136,18 +139,19 @@ public class EgressCostTable implements Serializable {
         final EgressCostTable baseEgressCostTable = (baseLinkage == null) ? null
                 : baseLinkage.getEgressCostTable(progressListener);
 
+        if (baseLinkage != null) {
+            checkState(baseEgressCostTable.stopToPointLinkageCostTables != null,
+                "The base linkage's egress cost table has been transposed for use in propagation. Its stop-major form" +
+                "is therefore no longer available for copying. This probably means an analysis was run directly against" +
+                "the base network (before a scenario was applied to it). See TransportNetworkCache.getNetworkForScenario."
+            );
+        }
+
         this.linkedPointSet = linkedPointSet;
         final StreetMode streetMode = linkedPointSet.streetMode;
 
         TransitLayer transitLayer = linkedPointSet.streetLayer.parentNetwork.transitLayer;
         int nStops = transitLayer.getStopCount();
-        StreetLayer streetLayer = transitLayer.parentNetwork.streetLayer;
-        PickupWaitTimes pickupWaitTimes = streetLayer.pickupWaitTimes;
-
-        if (pickupWaitTimes != null && streetMode == pickupWaitTimes.streetMode) {
-            egressStopDelaysSeconds = new int[nStops];
-            Arrays.fill(egressStopDelaysSeconds, pickupWaitTimes.getDefaultWaitInSeconds());
-        }
 
         if (streetMode == StreetMode.CAR) {
             this.linkageCostUnit = StreetRouter.State.RoutingVariable.DURATION_SECONDS;
@@ -157,24 +161,24 @@ public class EgressCostTable implements Serializable {
 
 
         /**
-         * Limit to use when building linkageCostTables, re-calculated for different streetModes as needed, using the
-         * constants specified above. The value should be larger than any per-leg street mode limits that can be requested
-         * in the UI.
+         * The bound on the street search from each stop out to the already linked points when building this table,
+         * chosen for the street mode from the constants above. The value should be larger than any per-leg street
+         * mode limits that can be requested in the UI.
          * FIXME we should leave this uninitialized, only initializing once the linkage mode is known.
          * We would then fail fast on any programming errors that don't set or copy the limit.
          * FIXME this appears to be used only in the constructor, should we really save it in an instance field? Maybe,
          *       just for debugging.
          */
-        final int linkingDistanceLimitMeters;
+        final int egressDistanceLimitMeters;
 
         // This affects the distance that the street router will search, but in the case of selectively recalculating
         // for a scenario, it also affects the distance around the scenario modifications where we look for stops.
         if (streetMode == StreetMode.WALK) {
-            linkingDistanceLimitMeters = WALK_DISTANCE_LIMIT_METERS;
+            egressDistanceLimitMeters = WALK_DISTANCE_LIMIT_METERS;
         } else if (streetMode == StreetMode.BICYCLE) {
-            linkingDistanceLimitMeters = BICYCLE_DISTANCE_LINKING_LIMIT_METERS;
+            egressDistanceLimitMeters = BICYCLE_EGRESS_DISTANCE_LIMIT_METERS;
         } else if (streetMode == StreetMode.CAR) {
-            linkingDistanceLimitMeters = CAR_TIME_LINKING_LIMIT_SECONDS * MAX_CAR_SPEED_METERS_PER_SECOND;
+            egressDistanceLimitMeters = CAR_EGRESS_TIME_LIMIT_SECONDS * MAX_CAR_SPEED_METERS_PER_SECOND;
         } else {
             throw new UnsupportedOperationException("Unrecognized streetMode");
         }
@@ -206,7 +210,7 @@ public class EgressCostTable implements Serializable {
             // transit stops, we still need to re-link points and rebuild stop trees (both the trees to the vertices
             // and the trees to the points, because some existing stop-to-vertex trees might not include new splitter
             // vertices).
-            rebuildZone = linkedPointSet.streetLayer.scenarioEdgesBoundingGeometry(linkingDistanceLimitMeters);
+            rebuildZone = linkedPointSet.streetLayer.scenarioEdgesBoundingGeometry(egressDistanceLimitMeters);
         }
 
         LOG.info("Creating EgressCostTables from each transit stop to PointSet points for mode {}.", streetMode);
@@ -244,7 +248,8 @@ public class EgressCostTable implements Serializable {
             Point stopPoint = transitLayer.getJTSPointForStopFixed(stopIndex);
             // If the stop is not linked to the street network, it should have no distance table.
             if (stopPoint == null) return null;
-            if (rebuildZone != null && !rebuildZone.contains(stopPoint) && egressStopDelaysSeconds == null) {
+            if (rebuildZone != null && !rebuildZone.contains(stopPoint)) {
+
                 // This cannot be affected by the scenario. Return the existing distance table.
                 // All new stops created by a scenario should be inside the relink zone, so
                 // all stops outside the relink zone should already have a distance table entry.
@@ -259,7 +264,7 @@ public class EgressCostTable implements Serializable {
 
             computeCounter.increment();
             Envelope envelopeAroundStop = stopPoint.getEnvelopeInternal();
-            GeometryUtils.expandEnvelopeFixed(envelopeAroundStop, linkingDistanceLimitMeters);
+            GeometryUtils.expandEnvelopeFixed(envelopeAroundStop, egressDistanceLimitMeters);
 
             if (streetMode == StreetMode.WALK) {
                 // Distances from stops to street vertices are saved in the TransitLayer, but only for the walk mode.
@@ -272,29 +277,8 @@ public class EgressCostTable implements Serializable {
                         linkedPointSet.extendDistanceTableToPoints(distanceTableToVertices, envelopeAroundStop);
             } else {
                 // For non-walk modes perform a search from each stop, as stop-to-vertex tables are not precomputed.
-                Geometry egressArea = null;
-
-                // If a pickup delay modification is present for this street mode, egressStopDelaysSeconds is
-                // initialized and filled with the default value in the constructor. Here, we override the default
-                // values with any stop-specific values.
-                if (egressStopDelaysSeconds != null) {
-                    // TODO handle case where stopsForZone is not specified in the modification, implying the main
-                    //  polygon can be used for both access and egress service.
-                    PickupWaitTimes.EgressService egressService = pickupWaitTimes.getEgressService(stopIndex);
-                    if (egressService == null) {
-                        if (pickupWaitTimes.getDefaultWaitInSeconds() < 0) {
-                            // Bail out early if egress from this stop is not specified and the default is no available
-                            // on-demand mode
-                            LOG.debug("{} egress from stop {} unavailable in pickup delay modification", streetMode, stopIndex);
-                            return null;
-                        }
-                    } else {
-                        egressArea = egressService.serviceArea;
-                        egressStopDelaysSeconds[stopIndex] = egressService.waitTimeSeconds;
-                    }
-                }
-
                 StreetRouter sr = new StreetRouter(transitLayer.parentNetwork.streetLayer);
+
                 sr.streetMode = streetMode;
                 int vertexId = transitLayer.streetVertexForStop.get(stopIndex);
                 if (vertexId < 0) {
@@ -310,14 +294,14 @@ public class EgressCostTable implements Serializable {
 
                 // WALK is handled in the if clause above, this else block is exhaustively handling all other modes.
                 if (streetMode == StreetMode.BICYCLE) {
-                    sr.distanceLimitMeters = linkingDistanceLimitMeters;
+                    sr.distanceLimitMeters = egressDistanceLimitMeters;
                 } else if (streetMode == StreetMode.CAR) {
                     // Car speeds vary by link and cannot be set in analysis requests, so it makes sense to use
                     // seconds directly as the linkage cost. In contrast, the speeds for Walk and Bicycle can be
                     // specified in an analysis request, so it makes sense above to store distances and apply the
                     // requested speed.
                     // TODO confirm this works as expected when modifications can affect street layer.
-                    sr.timeLimitSeconds = CAR_TIME_LINKING_LIMIT_SECONDS;
+                    sr.timeLimitSeconds = CAR_EGRESS_TIME_LIMIT_SECONDS;
                 } else {
                     throw new UnsupportedOperationException("Tried to link a pointset with an unsupported street mode");
                 }
@@ -325,8 +309,8 @@ public class EgressCostTable implements Serializable {
                 sr.route();
                 return linkedPointSet.extendCostsToPoints(sr.getReachedVertices()::get,
                         sr.quantityToMinimize,
-                        envelopeAroundStop,
-                        egressArea);
+                        envelopeAroundStop);
+
             }
         }).collect(Collectors.toList());
         computeCounter.done();
@@ -342,7 +326,7 @@ public class EgressCostTable implements Serializable {
         this.linkedPointSet = linkedPointSet;
         this.linkageCostUnit = superCostTable.linkageCostUnit;
         this.stopToPointLinkageCostTables = stopToPointLinkageCostTables;
-        this.egressStopDelaysSeconds = superCostTable.egressStopDelaysSeconds;
+
     }
 
     /**
@@ -402,22 +386,26 @@ public class EgressCostTable implements Serializable {
     }
 
     /**
-     * This method transposes the cost tables, yielding impedance from each point back to all stops that can reach it.
-     * The original calculation is performed from each stop out to the points it can reach, primarily because there are
-     * usually fewer stops than destination points.
-     *
-     * Throwing away the original stop -> point tables should save a lot of memory. We null out the entries in the
-     * source list as they are converted, allowing garbage collection of values.
-     *
-     * The geographic cropping and scenario base copying processes expect the original stop -> point tables to still
-     * exist. However, each table seems to be used only as a source table for copies, or as a propagation table, but not
-     * both. Copied tables are always used for propagation, and once any one thread uses it for propagation it should
-     * never be a source for any other copies.
-     *
-     * We were effectively already avoiding data duplication in the region-wide cost tables by never calling the method
-     * that lazily transposed the tables.
+     * This method transposes the cost tables, yielding impedance from each destination point back
+     * to all stops that can reach it. The original calculation is performed from each stop out to
+     * the points it can reach, primarily because there are usually fewer stops than destination
+     * points.
+     * <p>
+     * Throwing away the original stop -> point tables should save a lot of memory. We null out the
+     * entries in the source list as they are converted, allowing garbage collection of values.
+     * <p>
+     * Transposition consumes the original stop-major form, after which this table can no longer
+     * serve as a source for scenario application or cropping. This does not conflict with normal
+     * operation because scenarios are not applied to networks that have already been analyzed.
+     * That is to say, we always apply some scenario before analysis, and never apply a scenario on
+     * top of another scenario.
+     * <p>
+     * We were effectively already avoiding data duplication in the region-wide cost tables by never
+     * calling the method that lazily transposed the tables.
      * TODO really we should have separate EgressCostTable and PropagationEgressCostTable classes, one copied from the other.
      * One should represent the region, or read-through crops of the whole region, and the other should be per-scenario.
+     * Under that split, OnDemandEgressTable would become a second builder feeding the shared propagation-side
+     * structure, instead of a parallel table duplicating the transposition and point-major lookup.
      */
     public synchronized void destructivelyTransposeForPropagationAsNeeded() {
         if (pointToStopLinkageCostTables == null) {

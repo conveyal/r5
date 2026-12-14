@@ -3,12 +3,12 @@ package com.conveyal.r5.kryo;
 import ch.qos.logback.classic.Logger;
 import com.conveyal.object_differ.ObjectDiffer;
 import com.conveyal.r5.analyst.scenario.FakeGraph;
-import com.conveyal.r5.profile.StreetMode;
 import com.conveyal.r5.streets.IntHashGrid;
 import com.conveyal.r5.transit.TransportNetwork;
 import org.junit.jupiter.api.Test;
 
 import java.io.File;
+import java.time.ZoneOffset;
 import java.util.BitSet;
 
 import static com.conveyal.r5.analyst.scenario.FakeGraph.buildNetwork;
@@ -28,7 +28,6 @@ public class KryoNetworkSerializerTest {
 
         // Build a network, including distance tables and a linked grid point set for Analysis.
         TransportNetwork originalNetwork = buildNetwork(FakeGraph.TransitNetwork.MULTIPLE_LINES);
-        originalNetwork.rebuildLinkedGridPointSet(StreetMode.WALK);
 
         // Test that the network is identical to itself. This is a test that the ObjectDiffer works and is configured
         // properly, and enables a special option of that class.
@@ -70,6 +69,9 @@ public class KryoNetworkSerializerTest {
         // It and the map are keyed on street layers, which have identity equality so don't compare properly here.
         objectDiffer.ignoreFields("linkageCache", "linkageMap");
         objectDiffer.useEquals(BitSet.class);
+        // ZoneOffset instances are used in the TransitLayer time zone.
+        // Starting with Java 25 ZoneOffset has a reflection-resistant field of type AtomicReferenceArray.
+        objectDiffer.useEquals(ZoneOffset.class);
         // IntHashGrid contains unordered lists of elements in each bin. Lists are compared as ordered.
         objectDiffer.ignoreClasses(IntHashGrid.class);
         // The class ch.qos.logback.classic.Logger holds some reflection data using Java proxy objects

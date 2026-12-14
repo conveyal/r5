@@ -1,11 +1,12 @@
 package com.conveyal.r5.analyst;
 
+import com.conveyal.gtfs.flex.OnDemand;
 import com.conveyal.r5.OneOriginResult;
 import com.conveyal.r5.analyst.cluster.AnalysisWorkerTask;
 import com.conveyal.r5.analyst.cluster.PathWriter;
 import com.conveyal.r5.analyst.cluster.RegionalTask;
+import com.conveyal.r5.analyst.cluster.TravelTimeSurfaceTask;
 import com.conveyal.r5.analyst.fare.InRoutingFareCalculator;
-import com.conveyal.r5.analyst.scenario.PickupWaitTimes;
 import com.conveyal.r5.api.util.LegMode;
 import com.conveyal.r5.point_to_point.builder.PointToPointQuery;
 import com.conveyal.r5.profile.DominatingList;
@@ -14,22 +15,25 @@ import com.conveyal.r5.profile.FastRaptorWorker;
 import com.conveyal.r5.profile.McRaptorSuboptimalPathProfileRouter;
 import com.conveyal.r5.profile.PerTargetPropagater;
 import com.conveyal.r5.profile.StreetMode;
+import com.conveyal.r5.streets.EgressCostTable;
 import com.conveyal.r5.streets.LinkedPointSet;
+import com.conveyal.r5.streets.OnDemandEgressTable;
 import com.conveyal.r5.streets.PointSetTimes;
 import com.conveyal.r5.streets.Split;
 import com.conveyal.r5.streets.StreetRouter;
 import com.conveyal.r5.transit.TransportNetwork;
 import com.conveyal.r5.transit.path.Path;
 import gnu.trove.map.TIntIntMap;
+import org.locationtech.jts.geom.Envelope;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.BitSet;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.function.IntFunction;
 import java.util.stream.Collectors;
 
-import static com.conveyal.r5.analyst.scenario.PickupWaitTimes.NO_SERVICE_HERE;
-import static com.conveyal.r5.analyst.scenario.PickupWaitTimes.NO_WAIT_ALL_STOPS;
 import static com.conveyal.r5.common.Util.isNullOrEmpty;
 import static com.conveyal.r5.profile.PerTargetPropagater.MM_PER_METER;
 
@@ -64,6 +68,17 @@ public class TravelTimeComputer {
         // 0. Preliminary range checking and setup =====================================================================
         if (!request.directModes.equals(request.accessModes)) {
             throw new IllegalArgumentException("Direct mode may not be different than access mode in Analysis.");
+        }
+        boolean onDemandRequested = request.accessModes.contains(LegMode.ON_DEMAND);
+        if (onDemandRequested && !(request.accessModes.contains(LegMode.WALK) || request.accessModes.contains(LegMode.BICYCLE))) {
+            throw new IllegalArgumentException("ON_DEMAND access requires WALK or BICYCLE access to reach the pick-up place.");
+        }
+        boolean onDemandEgressRequested = (request.egressModes != null)
+              && (request.egressModes.contains(LegMode.ON_DEMAND));
+        if (onDemandEgressRequested && request.inRoutingFareCalculator != null) {
+            // Egress availability is evaluated against real clock times per iteration,
+            // which the fare-based router does not report.
+            throw new IllegalArgumentException("ON_DEMAND egress is not supported with fare-based routing.");
         }
 
         // If this request includes a fare calculator, inject the transport network's transit layer into it.
@@ -101,8 +116,7 @@ public class TravelTimeComputer {
         // Use one or more modes to access transit stops, retaining the reached transit stops as well as the travel
         // times to the destination points using those access modes.
 
-        // A map from transit stop vertex indices to the travel time (in seconds) and mode used to reach those
-        // vertices.
+        // A map from transit stop vertices to the travel time and mode used to reach those vertices.
         StreetTimesAndModes bestAccessOptions = new StreetTimesAndModes();
 
         // Travel times in seconds to each destination point (or MAX_INT for unreachable points?)
@@ -121,18 +135,8 @@ public class TravelTimeComputer {
         for (StreetMode accessMode : accessModes) {
             LOG.info("Performing street search for mode: {}", accessMode);
 
-            // Look up pick-up service for an access leg.
-            PickupWaitTimes.AccessService accessService =
-                    network.streetLayer.getAccessService(request.fromLat, request.fromLon, accessMode);
-
-            // When an on-demand mobility service is defined, it may not be available at this particular location.
-            if (accessService == NO_SERVICE_HERE) {
-                LOG.info("On-demand {} service is not available at this location, " +
-                        "continuing to next access mode (if any).", accessMode);
-                continue;
-            }
-
             // Attempt to set the origin point before progressing any further.
+
             // This allows us to skip routing calculations if the network is entirely inaccessible. In the CAR_PARK
             // case this StreetRouter will be replaced but this still serves to bypass unnecessary computation.
             // The request must be provided to the StreetRouter before setting the origin point.
@@ -153,20 +157,40 @@ public class TravelTimeComputer {
             // Note: Access searches (which minimize travel time) are asymmetric with the egress cost tables (which
             // often minimize distance to allow reuse at different speeds).
 
+            boolean enableOnDemand = onDemandRequested
+                  && (accessMode == StreetMode.WALK || accessMode == StreetMode.BICYCLE);
+
             // Preserve past behavior: only apply bike or walk time limits when those modes are used to access transit.
             // The overall time limit specified in the request may further decrease that mode-specific limit.
-            {
-                int limitSeconds = request.maxTripDurationMinutes * FastRaptorWorker.SECONDS_PER_MINUTE;
-                if (request.hasTransit()) {
-                    limitSeconds = Math.min(limitSeconds, request.getMaxTimeSeconds(accessMode));
-                }
-                sr.timeLimitSeconds = limitSeconds;
+            // The same limit is applied again below when finding direct travel time to the linked destinations.
+            int limitSeconds = request.maxTripDurationMinutes * FastRaptorWorker.SECONDS_PER_MINUTE;
+            if (request.hasTransit() || enableOnDemand) {
+                limitSeconds = Math.min(limitSeconds, request.getMaxTimeSeconds(accessMode));
             }
+            sr.timeLimitSeconds = limitSeconds;
 
             // Even if generalized cost tags were present on the input data, we always minimize travel time.
             // The generalized cost calculations currently increment time and weight by the same amount.
             sr.quantityToMinimize = StreetRouter.State.RoutingVariable.DURATION_SECONDS;
             sr.route();
+
+            OnDemandAccess onDemandAccess = null;
+            if (enableOnDemand) {
+                // Find on-demand that may be available within the street area reached above. Service availability is
+                // evaluated for one representative rider departing at the midpoint of the departure time window.
+                // This is an initial pre-filter, with definitive time window tests applied later.
+                int midTime = (request.fromTime + request.toTime) / 2;
+                int latestTime = midTime + request.maxTripDurationMinutes * FastRaptorWorker.SECONDS_PER_MINUTE;
+                Envelope reachedEnvelope = sr.getReachedVerticesEnvelopeFixed();
+                List<OnDemand> onDemandCandidates = network.transitLayer
+                      .findOnDemandService(reachedEnvelope, midTime, latestTime, request.date);
+                LOG.info("Found {} potentially relevant on-demand service(s).", onDemandCandidates.size());
+                if (!isNullOrEmpty(onDemandCandidates)) {
+                    // The access router itself is never modified: on-demand results are held separately in
+                    // onDemandAccess and min-merged into stop and destination times below.
+                    onDemandAccess = OnDemandAccess.route(sr, onDemandCandidates, midTime, destinations);
+                }
+            }
 
             if (request.hasTransit()) {
                 // Change to walking in order to reach transit stops in pedestrian-only areas like train stations.
@@ -179,17 +203,11 @@ public class TravelTimeComputer {
                 }
                 // Find access times to transit stops, keeping the minimum across all access street modes.
                 // Note that getReachedStops() returns the routing variable units, not necessarily seconds.
-                // TODO add logic here if linkedStops are specified in pickupDelay?
-                TIntIntMap travelTimesToStopsSeconds = sr.getReachedStops();
-                if (accessService != NO_WAIT_ALL_STOPS) {
-                    LOG.info("Delaying transit access times by {} seconds (to wait for {} pick-up).",
-                            accessService.waitTimeSeconds, accessMode);
-                    if (accessService.stopsReachable != null) {
-                        travelTimesToStopsSeconds.retainEntries((k, v) -> accessService.stopsReachable.contains(k));
-                    }
-                    travelTimesToStopsSeconds.transformValues(i -> i + accessService.waitTimeSeconds);
+                bestAccessOptions.update(sr.getReachedStops(), accessMode, false);
+                if (onDemandAccess != null) {
+                    // Merge times from walking after on-demand service into times from the initial access mode.
+                    bestAccessOptions.update(onDemandAccess.onwardWalkRouter.getReachedStops(), accessMode, true);
                 }
-               bestAccessOptions.update(travelTimesToStopsSeconds, accessMode);
             }
 
             // Calculate times to reach destinations directly by this street mode, without using transit.
@@ -217,25 +235,24 @@ public class TravelTimeComputer {
 
                 Split origin = sr.getOriginSplit();
 
+                // The street search applied a time limit only at street vertices.
+                // Apply it again here to the total time extended to each destination point.
                 PointSetTimes pointSetTimes = linkedDestinations.eval(
                         sr::getTravelTimeToVertex,
                         streetSpeedMillimetersPerSecond,
                         walkSpeedMillimetersPerSecond,
-                        origin
+                        origin,
+                        limitSeconds
                 );
 
-                if (accessService != NO_WAIT_ALL_STOPS) {
-                    LOG.info("Delaying direct travel times by {} seconds (to wait for {} pick-up).",
-                            accessService.waitTimeSeconds, accessMode);
-                    if (accessService.stopsReachable != null) {
-                        // Disallow direct travel to destination if pickupDelay zones are associated with stops.
-                        pointSetTimes = PointSetTimes.allUnreached(destinations);
-                    } else {
-                        // Allow direct travel to destination using services not associated with specific stops.
-                        pointSetTimes.incrementAllReachable(accessService.waitTimeSeconds);
-                    }
+                if (onDemandAccess != null) {
+                    // Destinations are also reached using on-demand services.
+                    // Riders are dropped off directly at a destination or walk onward from any service.
+                    pointSetTimes = PointSetTimes.minMerge(pointSetTimes, onDemandAccess.directTimes);
                 }
+
                 nonTransitTravelTimesToDestinations = PointSetTimes.minMerge(nonTransitTravelTimesToDestinations, pointSetTimes);
+
             }
         }
 
@@ -257,7 +274,7 @@ public class TravelTimeComputer {
                 // Origin not found. Signal this using the same flag as the other modes do.
                 foundAnyOriginPoint = false;
             } else {
-                bestAccessOptions.update(sr.getReachedStops(), StreetMode.CAR);
+                bestAccessOptions.update(sr.getReachedStops(), StreetMode.CAR, false);
                 foundAnyOriginPoint = true;
             }
             // Disallow non-transit access.
@@ -289,14 +306,24 @@ public class TravelTimeComputer {
         // II. Transit Routing ========================================================================================
         // Transit stops were reached. Perform transit routing from those stops to all other reachable stops. The result
         // is a travel time in seconds for each iteration (departure time x monte carlo draw), for each transit stop.
+
+        OnDemandEgress onDemandEgress = null;
+        if (onDemandEgressRequested) {
+            onDemandEgress = OnDemandEgress.prepare(network, request, destinations);
+        }
+
         int[][] transitTravelTimesToStops;
         FastRaptorWorker worker = null;
         if (request.inRoutingFareCalculator == null) {
             worker = new FastRaptorWorker(network.transitLayer, request, bestAccessOptions.getTimes());
             if (request.includePathResults || request.makeTauiSite) {
                 // By default, this is false and intermediate results (e.g. paths) are discarded.
-                // TODO do we really need to save all states just to get the travel time breakdown?
                 worker.retainPaths = true;
+                // Taui sites record paths to every destination cell so we retain paths to every transit stop.
+                // For all other path results, we only ever need paths to stops within egress range of the destinations.
+                if (!request.makeTauiSite) {
+                    worker.retainPathsToStops = stopsWithEgressToDestinations(destinations, onDemandEgress);
+                }
             }
             // Run the main RAPTOR algorithm to find paths and travel times to all stops in the network.
             // Returns the total travel times as a 2D array of [searchIteration][destinationStopIndex].
@@ -335,10 +362,18 @@ public class TravelTimeComputer {
         // because in the non-transit case we call the reducer directly (see above).
         perTargetPropagater.travelTimeReducer = travelTimeReducer;
 
+        if (onDemandEgress != null) {
+            // The propagator tests service availability against per-iteration clock times,
+            // so it needs the departure times alongside the durations.
+            perTargetPropagater.onDemandEgress = onDemandEgress;
+            perTargetPropagater.departureTimeForIteration = worker.departureTimeForIteration;
+        }
+
         // When path results are needed (directly requested, or for a Taui site), read them from the worker,
         // annotating with the access mode, then use the annotated paths to initialize the appropriate field in the
         // propagater. Not supported for fare requests, which use the McRaptor router and path style.
         if ((request.includePathResults || request.makeTauiSite) && worker != null) {
+            perTargetPropagater.departureTimeForIteration = worker.departureTimeForIteration;
             perTargetPropagater.pathsToStopsForIteration = worker.pathsPerIteration.stream().peek(paths -> {
                 for (Path path : paths) {
                     if (path != null) {
@@ -355,6 +390,59 @@ public class TravelTimeComputer {
 
         return perTargetPropagater.propagate();
 
+    }
+
+    /// Determine the set of stops from which any of this task's destinations can be reached by an egress leg. When
+    /// recording path results only paths to stops in this set can appear in the output, and the router need not
+    /// reconstruct any others. For tasks that record paths to a single destination (notably single-point tasks) the
+    /// set covers only that one destination. This requires the same egress cost tables the propagator will use, so
+    /// it builds and transposes them slightly earlier than the propagator otherwise would.
+    /// When on-demand egress is non-null, stops whose on-demand services can carry an alighting rider toward the
+    /// destinations are included as well, slightly overselecting.
+    private BitSet stopsWithEgressToDestinations (PointSet destinations, OnDemandEgress onDemandEgress) {
+        BitSet stops = new BitSet();
+        int firstTarget = 0;
+        int lastTargetExclusive = destinations.featureCount();
+        boolean oneDestination = (request instanceof TravelTimeSurfaceTask)
+                || (request instanceof RegionalTask && ((RegionalTask) request).oneToOne);
+        if (oneDestination) {
+            firstTarget = PerTargetPropagater.singlePathDestinationIndex(request, destinations);
+            if (firstTarget < 0) {
+                // The specified destination is outside the destination pointset, so no paths will be recorded.
+                return stops;
+            }
+            lastTargetExclusive = firstTarget + 1;
+        }
+        for (StreetMode streetMode : LegMode.toStreetModeSet(request.egressModes)) {
+            LinkedPointSet linkage = network.linkageCache.getLinkage(destinations, network.streetLayer, streetMode);
+            EgressCostTable egressCostTable = linkage.getEgressCostTable();
+            egressCostTable.destructivelyTransposeForPropagationAsNeeded();
+            for (int target = firstTarget; target < lastTargetExclusive; target++) {
+                TIntIntMap costTable = egressCostTable.getCostTableForPoint(target);
+                if (costTable != null) {
+                    costTable.forEachKey(stop -> {
+                        stops.set(stop);
+                        return true;
+                    });
+                }
+            }
+        }
+        if (onDemandEgress != null) {
+            for (StreetMode vehicleMode : onDemandEgress.vehicleModes()) {
+                for (int target = firstTarget; target < lastTargetExclusive; target++) {
+                    int[] rides = onDemandEgress.ridesForTarget(vehicleMode, target);
+                    if (rides != null) {
+                        for (int entry = 0; entry < rides.length; entry += OnDemandEgressTable.INTS_PER_RIDE) {
+                            int stop = rides[entry];
+                            if (onDemandEgress.servicesForStop(stop) != null) {
+                                stops.set(stop);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return stops;
     }
 
 }

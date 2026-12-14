@@ -117,10 +117,10 @@ public class McRaptorSuboptimalPathProfileRouter {
         this.saveFinalStates = saveFinalStates;
         if (saveFinalStates) this.finalStatesByDepartureTime = new TIntObjectHashMap<>();
 
-        // To make results repeatable from one run to the next, seed with some characteristic of the request itself,
-        // e.g. (int) (request.fromLat * 1e9).  Leaving out an argument will make it use a combination of time and
+        // To make results repeatable from one run to the next, seed with some characteristic of the request itself.
+        // Leaving out an argument will make it use a combination of time and
         // the instance's identity hash code, which makes it truly random for all practical purposes.
-        this.mersenneTwister = new MersenneTwister((int) (request.fromLat * 1e9));
+        this.mersenneTwister = new MersenneTwister((int) (Double.hashCode(request.fromLat) ^ Double.hashCode(request.fromLon)));
     }
 
     /** Get a McRAPTOR state bag for every departure minute */
@@ -484,7 +484,7 @@ public class McRaptorSuboptimalPathProfileRouter {
         BitSet stopsTouchedByTransfer = new BitSet(network.transitLayer.getStopCount());
         double walkSpeedMillimetersPerSecond = request.walkSpeed * 1000;
         for (int stop = touchedStops.nextSetBit(0); stop >= 0; stop = touchedStops.nextSetBit(stop + 1)) {
-            TIntList transfers = network.transitLayer.transfersForStop.get(stop);
+            TIntList transfers = network.transitLayer.streetTransfers.get(stop);
 
             // okay to use bestStates directly here, it doesn't allow the router to ride two transit vehicles in one round.
             // because doTransfers only creates transfer states, it does not affect nonTransfer states.

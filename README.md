@@ -42,7 +42,7 @@ Database configuration variables include:
 
 Once you have configured `analysis.properties` and started MongoDB locally, you can build and run the analysis backend with `gradle runBackend`. If you have checked out a commit (such as a release tag) where you are sure all tests will pass, you can skip the tests with `gradle -x test runBackend`.
 
-You can build a single self-contained JAR file containing all the dependencies with `gradle shadowJar` and start it with `java -Xmx2g -cp build/libs/r5-vX.Y.Z-all.jar com.conveyal.analysis.BackendMain`.
+You can build a ZIP file containing the R5 JAR, the JARs of all its dependencies, and start scripts with `gradle distZip`. The ZIP file will be created at `build/distributions/r5-vX.Y.Z.zip`.
 
 Once you have this backend running, follow the instructions to start the [analysis-ui frontend](https://github.com/conveyal/analysis-ui). Once that the UI is running, you should be able to log in without authentication (using the frontend URL, e.g. http://localhost:3000). 
 
@@ -51,6 +51,12 @@ Once you have this backend running, follow the instructions to start the [analys
 In order to do development on the frontend or backend, you'll need to set up a local development environment. We use [IntelliJ IDEA](https://www.jetbrains.com/idea/). The free/community edition is sufficient for working on R5. Import R5 into IntelliJ as a new project from existing sources. You can then create a run configuration for `com.conveyal.analysis.BackendMain`, which is the main class. You will need to configure the JVM options and properties file mentioned above.
 
 By default, IntelliJ will follow common Gradle practice and build R5 using the "Gradle wrapper" approach, in which operating-system specific scripts are run that download and install a specific version of Gradle in the projet directory. We have encountered problems with this approach where IntelliJ seems to have insufficient control over the build/run/debug cycle. IntelliJ has its own internal implementation of the Gradle build process, and in our experience this works quite smoothly and is better integrated with the debug cycle. To switch to this appraoch, in the Gradle section of the IntelliJ settings, choose "Build and run using IntelliJ IDEA" and "Run tests using IntelliJ IDEA". Below that you may also want to choose "Use Gradle from specified location" to use your local system-wide copy.
+
+## Contributing
+As noted above, the Conveyal team aligns development efforts with our roadmap and the needs of subscribers to our hosted service. We welcome clear notes on issues and feature requests. If you are proposing specific code changes, be aware that we may revise/re-implement ideas to align with other priorities and development underway.
+
+Before contributing, make sure you sign the [Conveyal Contributor License Agreement](https://conveyal.github.io/CLA-Ledger/).
+The automated check requires current CLA coverage for every human commit author.
 
 ## Structured Commit Messages
 

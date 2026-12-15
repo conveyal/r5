@@ -1,6 +1,7 @@
 package com.conveyal.analysis.results;
 
 import com.conveyal.analysis.AnalysisServerException;
+import com.conveyal.analysis.components.TaskScheduler;
 import com.conveyal.analysis.components.broker.Job;
 import com.conveyal.analysis.models.RegionalAnalysis;
 import com.conveyal.analysis.persistence.Persistence;
@@ -75,6 +76,13 @@ public class MultiOriginAssembler {
      */
     public final int nOriginsTotal;
 
+    /// Set when a result has been received for every origin. Any result that arrives after that is ignored because
+    /// the result files are then being compressed and stored. Like nComplete, access must be synchronized.
+    private boolean allOriginsReceived = false;
+
+    /// Used to compress and store the result files in the background once all origins have been received.
+    private final TaskScheduler taskScheduler;
+
     /**
      * Constructor. This sets up one or more ResultWriters depending on whether we're writing gridded or non-gridded
      * cumulative opportunities accessibility, or origin-destination travel times.
@@ -83,9 +91,17 @@ public class MultiOriginAssembler {
      *      Rather than pushing the component all the way down to the leaf function call, we return the finished
      *      file up to an umbrella location where a single reference to the file storage can be used to
      *      store all of them.
+     *      The same reservation applies to the TaskScheduler component, which is also passed in here. The eventual
+     *      aim is for result assembly to be a singleton component itself, holding some state for each job.
      */
-    public MultiOriginAssembler (RegionalAnalysis regionalAnalysis, Job job, FileStorage fileStorage) {
+    public MultiOriginAssembler (
+            RegionalAnalysis regionalAnalysis,
+            Job job,
+            FileStorage fileStorage,
+            TaskScheduler taskScheduler
+    ) {
         try {
+            this.taskScheduler = taskScheduler;
             this.regionalAnalysis = regionalAnalysis;
             this.job = job;
             this.nOriginsTotal = job.nTasksTotal;
@@ -179,10 +195,12 @@ public class MultiOriginAssembler {
         }
     }
 
-    /**
-     * Gzip the output files and persist them to cloud storage.
-     */
-    private synchronized void finish() {
+    /// Gzip the output files and persist them to cloud storage. This can take minutes for large results, so
+    /// handleMessage runs it as a background task and not on the thread that is handling worker polling. This method
+    /// does not hold the lock on this assembler, so a result that arrives late is ignored by handleMessage
+    /// immediately instead of waiting for the files to be stored. Nothing else uses the result writers once
+    /// allOriginsReceived is set.
+    private void finish() {
         LOG.info("Finished receiving data for multi-origin analysis {}", job.jobId);
         try {
             for (RegionalResultWriter writer : resultWriters) {
@@ -207,6 +225,10 @@ public class MultiOriginAssembler {
      * entering those methods.
      */
     public synchronized void handleMessage (RegionalWorkResult workResult) throws Exception {
+        if (allOriginsReceived) {
+            // A duplicate result arrived after the last origin. The result files are already being stored.
+            return;
+        }
         for (RegionalResultWriter writer : resultWriters) {
             writer.writeOneWorkResult(workResult);
         }
@@ -217,7 +239,8 @@ public class MultiOriginAssembler {
             nComplete += 1;
         }
         if (nComplete == nOriginsTotal) {
-            finish();
+            allOriginsReceived = true;
+            taskScheduler.enqueueHeavyTask(this::finish);
         }
     }
 

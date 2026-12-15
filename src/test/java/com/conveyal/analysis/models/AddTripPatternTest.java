@@ -2,11 +2,16 @@ package com.conveyal.analysis.models;
 
 import com.conveyal.analysis.util.JsonUtil;
 import com.conveyal.r5.analyst.scenario.AddTrips;
+import com.conveyal.r5.analyst.scenario.Scenario;
+import com.conveyal.r5.common.JsonUtilities;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class AddTripPatternTest {
@@ -186,6 +191,40 @@ public class AddTripPatternTest {
         AddTrips.PatternTimetable pt = at.frequencies.iterator().next();
         assertEquals(5, pt.hopTimes.length);
         assertEquals(6, pt.dwellTimes.length);
+    }
+
+    /// A modification stored in the database gives its database ID to the new route, and workers receive that ID.
+    @Test
+    public void routeIdWithDatabaseId () throws Exception {
+        AddTripPattern atp =
+                (AddTripPattern) JsonUtil.objectMapper.readValue(ADD_TRIP_PATTERN_JSON, Modification.class);
+        atp._id = "6b182deb3b0ad569352eb788";
+        AddTrips at = atp.toR5();
+        assertEquals(atp._id, at.routeId, "The route ID should be the database ID of the modification.");
+        assertEquals(atp._id, workerCopy(at).routeId, "A worker should use the route ID sent by the backend.");
+    }
+
+    /// A modification with no database ID keeps the random route ID created on the backend. Workers must all use
+    /// that one ID. If each worker generated its own, one route would appear under several IDs in regional results.
+    @Test
+    public void routeIdWithoutDatabaseId () throws Exception {
+        AddTripPattern atp =
+                (AddTripPattern) JsonUtil.objectMapper.readValue(ADD_TRIP_PATTERN_JSON, Modification.class);
+        AddTrips at = atp.toR5();
+        assertNotNull(at.routeId, "The backend should assign a route ID when there is no database ID.");
+        assertEquals(at.routeId, workerCopy(at).routeId, "A worker should use the route ID sent by the backend.");
+        assertEquals(at.routeId, workerCopy(at).routeId, "Every worker should use the same route ID.");
+    }
+
+    /// Returns the given modification as a worker would see it. The backend serializes the scenario as in
+    /// Broker.templateTaskFromRegionalAnalysis, and the worker reads it as in TransportNetworkCache.resolveScenario.
+    private static AddTrips workerCopy (AddTrips at) throws Exception {
+        Scenario scenario = new Scenario();
+        scenario.id = "test";
+        scenario.modifications = List.of(at);
+        String json = JsonUtil.objectMapper.writeValueAsString(scenario);
+        Scenario copy = JsonUtilities.lenientObjectMapper.readValue(json, Scenario.class);
+        return (AddTrips) copy.modifications.get(0);
     }
 
 }

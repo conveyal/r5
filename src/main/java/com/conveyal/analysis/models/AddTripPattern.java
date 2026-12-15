@@ -59,6 +59,10 @@ public class AddTripPattern extends Modification {
 
     public AddTrips toR5 () {
         AddTrips at = new AddTrips();
+        // When this modification has a database ID, use it to maintain a stable routeId across runs.
+        // Otherwise keep the random routeId assigned when the AddTrips was created. Either way, the routeId
+        // is serialized into the scenario so all workers report the same routeId in any paths CSV results.
+        if (_id != null) at.routeId = _id;
         at.comment = name;
         // Uncomment when implemented in r5
         at.color = color;

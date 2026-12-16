@@ -67,8 +67,10 @@ public class AddTrips extends Modification {
     /** Set a direction ID for this modification */
     public int directionId = 0;
 
-    /** unique ID for transitive */
-    private String routeId = UUID.randomUUID().toString();
+    /// The ID of a new route containing the added trips. This will appear in results such as the paths CSV.
+    /// This field must be public so it will be serialized into the scenario, causing all workers to report
+    /// the same routeId chosen by the backend. Otherwise, each worker would report its own random routeId.
+    public String routeId = UUID.randomUUID().toString();
 
     public String color = "4444FF";
 

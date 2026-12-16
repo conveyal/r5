@@ -6,10 +6,6 @@ import com.conveyal.analysis.components.broker.Job;
 import com.conveyal.analysis.models.RegionalAnalysis;
 import com.conveyal.analysis.persistence.Persistence;
 import com.conveyal.file.FileStorage;
-import com.conveyal.file.FileStorageFormat;
-import com.conveyal.r5.analyst.PointSet;
-import com.conveyal.r5.analyst.cluster.PathResult;
-import com.conveyal.r5.analyst.cluster.RegionalTask;
 import com.conveyal.r5.analyst.cluster.RegionalWorkResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,10 +25,6 @@ import static com.google.common.base.Preconditions.checkArgument;
 public class MultiOriginAssembler {
 
     public static final Logger LOG = LoggerFactory.getLogger(MultiOriginAssembler.class);
-
-    private static final int MAX_FREEFORM_OD_PAIRS = 16_000_000;
-
-    private static final int MAX_FREEFORM_DESTINATIONS = 4_000_000;
 
     /**
      * The regional analysis for which this object is assembling results.
@@ -60,8 +52,8 @@ public class MultiOriginAssembler {
     public int nComplete = 0;
 
     /**
-     * We need to keep track of which specific origins are completed, to avoid double counting if we
-     * receive more than one result for the same origin. As with nComplete, access must be
+     * We need to keep track of which specific origins are completed, to avoid writing or counting an origin
+     * twice if we receive more than one result for the same origin. As with nComplete, access must be
      * synchronized to avoid race conditions. The nComplete field could be derived from this BitSet,
      * but nComplete can be read in constant time whereas counting true bits in a BitSet takes
      * linear time.
@@ -106,29 +98,8 @@ public class MultiOriginAssembler {
             this.job = job;
             this.nOriginsTotal = job.nTasksTotal;
             this.originsReceived = new BitSet(job.nTasksTotal);
-            // If results have been requested for freeform origins, check that the origin and
-            // destination pointsets are not too big for generating CSV files.
-            RegionalTask task = job.templateTask;
-            if (!task.makeTauiSite && task.destinationPointSetKeys[0].endsWith(FileStorageFormat.FREEFORM.extension)) {
-                // This requires us to have already loaded this destination pointset instance into the transient field.
-                PointSet destinationPointSet = task.destinationPointSets[0];
-                int nDestinations = destinationPointSet.featureCount();
-                int nODPairs = task.oneToOne ? nOriginsTotal : nOriginsTotal * nDestinations;
-                if (task.recordTimes &&
-                    (nDestinations > MAX_FREEFORM_DESTINATIONS || nODPairs > MAX_FREEFORM_OD_PAIRS)) {
-                    throw AnalysisServerException.badRequest(String.format(
-                       "Travel time results limited to %d destinations and %d origin-destination pairs.",
-                       MAX_FREEFORM_DESTINATIONS, MAX_FREEFORM_OD_PAIRS
-                    ));
-                }
-                if (task.includePathResults &&
-                    (nDestinations > PathResult.MAX_PATH_DESTINATIONS || nODPairs > MAX_FREEFORM_OD_PAIRS)) {
-                    throw AnalysisServerException.badRequest(String.format(
-                        "Path results limited to %d destinations and %d origin-destination pairs.",
-                        PathResult.MAX_PATH_DESTINATIONS, MAX_FREEFORM_OD_PAIRS
-                    ));
-                }
-            }
+            // The size of CSV results is not checked here. RegionalAnalysisController rejects a regional analysis
+            // whose travel time or path results would be too large before the analysis reaches the broker.
 
             if (job.templateTask.recordAccessibility) {
                 if (job.templateTask.originPointSet != null) {
@@ -229,15 +200,19 @@ public class MultiOriginAssembler {
             // A duplicate result arrived after the last origin. The result files are already being stored.
             return;
         }
+        if (originsReceived.get(workResult.taskId)) {
+            // A result for this origin was already written. The same origin can arrive more than once when a task is
+            // redelivered, or when a worker sends its results again after a failed poll. Grid results would just
+            // overwrite the same cell, but CSV writers append rows and would duplicate the rows for this origin.
+            return;
+        }
         for (RegionalResultWriter writer : resultWriters) {
             writer.writeOneWorkResult(workResult);
         }
-        // Don't double-count origins if we receive them more than once. Atomic get-and-increment requires
-        // synchronization, currently achieved by synchronizing this entire method.
-        if (!originsReceived.get(workResult.taskId)) {
-            originsReceived.set(workResult.taskId);
-            nComplete += 1;
-        }
+        // The origin is recorded only after every writer succeeds. Testing, writing and recording must happen as
+        // one step, which is achieved by synchronizing this entire method.
+        originsReceived.set(workResult.taskId);
+        nComplete += 1;
         if (nComplete == nOriginsTotal) {
             allOriginsReceived = true;
             taskScheduler.enqueueHeavyTask(this::finish);

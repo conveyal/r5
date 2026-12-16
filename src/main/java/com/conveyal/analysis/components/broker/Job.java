@@ -138,16 +138,21 @@ public class Job {
         this.nTasksCompleted = 0;
         this.nextTaskToDeliver = 0;
 
-        if (templateTask.originPointSetKey != null) {
-            checkNotNull(templateTask.originPointSet);
-            this.nTasksTotal = templateTask.originPointSet.featureCount();
-        } else {
-            this.nTasksTotal = templateTask.width * templateTask.height;
-        }
-
+        this.nTasksTotal = nOrigins(templateTask);
         this.completedTasks = new BitSet(nTasksTotal);
         this.workerTags = workerTags;
 
+    }
+
+    /// Return the number of origins in the regional analysis described by the given task. Freeform origins are counted
+    /// from the origin point set, which is loaded only on the backend, so this method must not be called on a worker.
+    public static int nOrigins (RegionalTask task) {
+        if (task.originPointSetKey != null) {
+            checkNotNull(task.originPointSet);
+            return task.originPointSet.featureCount();
+        } else {
+            return task.width * task.height;
+        }
     }
 
     public boolean markTaskCompleted(int taskId) {

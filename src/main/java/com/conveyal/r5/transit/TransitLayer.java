@@ -598,12 +598,12 @@ public class TransitLayer implements Serializable, Cloneable {
     }
 
     /// Find candidate on-demand services available within the given envelope and time window.
-    /// Returns null if no on-demand service is defined at all, and an empty list if on-demand
-    /// service is defined but none is available within the given geographic and temporal bounds.
+    /// Returns an empty list if no on-demand service is defined at all, or if none is available
+    /// within the given geographic and temporal bounds. This method never returns null.
     /// The search is exact on date but overselects on space and time. See OnDemandIndex#find and
     /// OnDemand.canPickUpDuring for detailed explanation. Envelope should be in fixed-point WGS84.
     public List<OnDemand> findOnDemandService (Envelope envelope, int beginTime, int endTime, LocalDate date) {
-        if (onDemandIndex == null) return null;
+        if (onDemandIndex == null) return List.of();
         BitSet servicesActive = getActiveServicesForDate(date);
         return onDemandIndex.find(envelope, beginTime, endTime, servicesActive);
     }

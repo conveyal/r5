@@ -20,7 +20,6 @@ import com.conveyal.r5.streets.StreetLayer;
 import com.conveyal.r5.streets.StreetRouter;
 import com.conveyal.r5.transit.path.Path;
 import com.conveyal.r5.transit.path.PatternSequence;
-import gnu.trove.map.TIntIntMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -83,6 +82,15 @@ public class PerTargetPropagater {
 
     /** Times at transit stops for each iteration. Plus a transposed version of that same matrix as an optimization. */
     private int[][] travelTimesToStopsForIteration, travelTimesToStop;
+
+    /**
+     * For each stop, the minimum over all iterations of the travel time to reach it. Used to skip stops that cannot
+     * improve the travel time to the target in any iteration. Filled in by invertTravelTimes().
+     */
+    private int[] minTravelTimeToStop;
+
+    /** The minimum of minTravelTimeToStop over all stops: the earliest any transit stop is reached. */
+    private int minTravelTimeToAnyStop;
 
     /**
      * The number of "iterations" (departure minutes & Monte Carlo schedules) and the number of stops and destination
@@ -345,14 +353,42 @@ public class PerTargetPropagater {
      * array being transposed and duplicated is 70,000 * 1000 * 4 bytes per int ~= 267 megabytes. It does not seem
      * worthwhile to change the routing algorithm to output already-transposed data, as that will create memory
      * locality problems elsewhere (since the pathfinding algorithm solves one iteration for all stops simultaneously).
+     * This method also records each stop's minimum travel time over all iterations, and the minimum over all stops,
+     * which are used to skip egress stops that cannot improve any travel time.
      */
     private void invertTravelTimes() {
         travelTimesToStop = new int[nStops][nIterations];
+        minTravelTimeToStop = new int[nStops];
+        Arrays.fill(minTravelTimeToStop, Integer.MAX_VALUE);
         for (int iteration = 0; iteration < nIterations; iteration++) {
             for (int stop = 0; stop < nStops; stop++) {
-                travelTimesToStop[stop][iteration] = travelTimesToStopsForIteration[iteration][stop];
+                int time = travelTimesToStopsForIteration[iteration][stop];
+                travelTimesToStop[stop][iteration] = time;
+                if (time < minTravelTimeToStop[stop]) {
+                    minTravelTimeToStop[stop] = time;
+                }
             }
         }
+        minTravelTimeToAnyStop = Integer.MAX_VALUE;
+        for (int stop = 0; stop < nStops; stop++) {
+            if (minTravelTimeToStop[stop] < minTravelTimeToAnyStop) {
+                minTravelTimeToAnyStop = minTravelTimeToStop[stop];
+            }
+        }
+    }
+
+    /**
+     * An upper bound on any travel time that could still be recorded at the target currently being processed:
+     * the worst travel time known so far over all iterations, capped at the maximum travel time.
+     */
+    private int currentUpperBound () {
+        int worst = 0;
+        for (int iteration = 0; iteration < nIterations; iteration++) {
+            if (perIterationTravelTimes[iteration] > worst) {
+                worst = perIterationTravelTimes[iteration];
+            }
+        }
+        return Math.min(worst, maxTravelTimeSeconds);
     }
 
     /**
@@ -445,12 +481,32 @@ public class PerTargetPropagater {
      * For every "iteration" (departure minute and Monte Carlo schedule), find a complete travel time to the specified
      * target from the given nearby stop, and update the best known time for that iteration and target.
      * Also record the best paths if we're going to be saving transit path details.
+     *
+     * Nearby stops are visited in ascending order of egress time, and work that provably cannot change the result
+     * is skipped. With t(s,i) the time to reach stop s in iteration i, e(s) the egress time from s to the target and
+     * best(i) the best known time at the target, iteration i is only ever updated through stop s when e(s) is under
+     * the egress time limit of this mode, t(s,i) + e(s) < best(i) and t(s,i) + e(s) < maxTravelTimeSeconds. Let
+     * m = min over all stops s' and iterations i of t(s',i), and bound = min(max_i best(i), maxTravelTimeSeconds),
+     * recomputed after each stop that improves an iteration:
+     *   - once e(s) reaches the egress time limit, the scan ends;
+     *   - if m + e(s) >= bound, no stop with an egress time >= e(s) can improve any iteration, so the scan ends
+     *     (immediately when no stop is reached within the maximum travel time);
+     *   - if min_i t(s,i) + e(s) >= bound, stop s cannot improve any iteration, so it is skipped.
+     * Every skipped (stop, iteration) pair would have failed the update test, so travel times are unchanged. When
+     * several stops of this egress mode give the same best time in an iteration, and neither an earlier egress mode
+     * nor the time without transit already gives it, the path recorded is the one through the first of them in
+     * ascending order of (linkage cost, stop index).
+     *
+     * Both scan exits rely on e(s) being non-decreasing in the linkage cost, which holds because e(s) is the linkage
+     * cost itself or the linkage distance divided by a fixed positive speed. Any per-stop term added to the egress
+     * time (such as a pickup delay) would break this ordering, and both exits would then have to become per-stop
+     * skips.
      */
     private void propagateTransit (int targetIndex, LinkedPointSet linkedTargets) {
 
-        // Grab the set of nearby stops for this target, with their distances.
+        // Grab the set of nearby stops for this target, with their distances, sorted by ascending cost.
         EgressCostTable egressCostTable = linkedTargets.getEgressCostTable();
-        TIntIntMap pointToStopLinkageCostTable = egressCostTable.getCostTableForPoint(targetIndex);
+        int[] sortedStopsAndCosts = egressCostTable.getCostTableForPoint(targetIndex);
         StreetRouter.State.RoutingVariable unit = egressCostTable.linkageCostUnit;
 
         /**
@@ -467,9 +523,12 @@ public class PerTargetPropagater {
         // Only try to propagate transit travel times if there are transit stops near this target.
         // Even if we don't propagate transit travel times, we still need to pass these non-transit times to
         // the reducer later in the caller, because you can walk even where there is no transit.
-        if (pointToStopLinkageCostTable != null) {
+        if (sortedStopsAndCosts != null) {
+            int upperBound = currentUpperBound();
             // Propagate all iterations from each relevant alighting stop out to this target.
-            pointToStopLinkageCostTable.forEachEntry((stop, linkageCost) -> {
+            for (int i = 0; i < sortedStopsAndCosts.length; i += 2) {
+                int stop = sortedStopsAndCosts[i];
+                int linkageCost = sortedStopsAndCosts[i + 1];
                 int secondsFromStopToTarget;
                 if (unit == StreetRouter.State.RoutingVariable.DISTANCE_MILLIMETERS) {
                     secondsFromStopToTarget = linkageCost / speedMillimetersPerSecond;
@@ -478,42 +537,58 @@ public class PerTargetPropagater {
                 } else {
                     throw new UnsupportedOperationException("Linkage costs have an unknown unit.");
                 }
-                if (secondsFromStopToTarget < egressLegTimeLimitSeconds){
-                    StreetTimesAndModes.StreetTimeAndMode egress = new StreetTimesAndModes.StreetTimeAndMode(
+                // Egress leg too long: every remaining stop has an egress leg at least this long.
+                if (secondsFromStopToTarget >= egressLegTimeLimitSeconds) {
+                    break;
+                }
+                // Even the earliest-reached stop with this egress time cannot improve any iteration, nor can any
+                // remaining stop (egress legs at least this long).
+                if (secondsFromStopToTarget >= upperBound - minTravelTimeToAnyStop) {
+                    break;
+                }
+                // This stop cannot improve any iteration (this also skips stops never reached in any iteration).
+                if (minTravelTimeToStop[stop] >= upperBound - secondsFromStopToTarget) {
+                    continue;
+                }
 
-                            secondsFromStopToTarget,
-                            linkedTargets.streetMode
-                    );
+                StreetTimesAndModes.StreetTimeAndMode egress = new StreetTimesAndModes.StreetTimeAndMode(
+                        secondsFromStopToTarget,
+                        linkedTargets.streetMode
+                );
 
-                    for (int iteration = 0; iteration < nIterations; iteration++) {
-                        // The travel time (in seconds) needed to reach this stop. Note this is indeed a duration, as
-                        // calculated in the Raptor route() method.
-                        int timeToReachStop = travelTimesToStop[stop][iteration];
-                        if (timeToReachStop >= maxTravelTimeSeconds || timeToReachStop >= perIterationTravelTimes[iteration]) {
-                            // Skip propagation if the travel time to reach this stop is longer than the maximum
-                            // travel time, or the travel time all the way to this target (via another stop).
-                            continue;
-                        }
+                int[] travelTimesToThisStop = travelTimesToStop[stop];
+                boolean improved = false;
+                for (int iteration = 0; iteration < nIterations; iteration++) {
+                    // The travel time (in seconds) needed to reach this stop. Note this is indeed a duration, as
+                    // calculated in the Raptor route() method.
+                    int timeToReachStop = travelTimesToThisStop[iteration];
+                    if (timeToReachStop >= maxTravelTimeSeconds || timeToReachStop >= perIterationTravelTimes[iteration]) {
+                        // Skip propagation if the travel time to reach this stop is longer than the maximum
+                        // travel time, or the travel time all the way to this target (via another stop).
+                        continue;
+                    }
 
-                        int timeToReachTarget = timeToReachStop + secondsFromStopToTarget;
-                        if (timeToReachTarget < maxTravelTimeSeconds && timeToReachTarget < perIterationTravelTimes[iteration]) {
-                            // To reach this target in this iteration, alighting at this stop and proceeding by this
-                            // egress mode is faster than any previously checked stop/egress mode combination.
-                            // Because that's the case, update the best known travel time and, if requested, the
-                            // corresponding path.
-                            perIterationTravelTimes[iteration] = timeToReachTarget;
-                            if (pathsToStopsForIteration != null) {
-                                Path path = pathsToStopsForIteration.get(iteration)[stop];
-                                if (path != null) {
-                                    perIterationPaths[iteration] = path;
-                                    perIterationEgress[iteration] = egress;
-                                }
+                    int timeToReachTarget = timeToReachStop + secondsFromStopToTarget;
+                    if (timeToReachTarget < maxTravelTimeSeconds && timeToReachTarget < perIterationTravelTimes[iteration]) {
+                        // To reach this target in this iteration, alighting at this stop and proceeding by this
+                        // egress mode is faster than any previously checked stop/egress mode combination.
+                        // Because that's the case, update the best known travel time and, if requested, the
+                        // corresponding path.
+                        perIterationTravelTimes[iteration] = timeToReachTarget;
+                        improved = true;
+                        if (pathsToStopsForIteration != null) {
+                            Path path = pathsToStopsForIteration.get(iteration)[stop];
+                            if (path != null) {
+                                perIterationPaths[iteration] = path;
+                                perIterationEgress[iteration] = egress;
                             }
                         }
                     }
                 }
-                return true; // Trove "continue iteration" signal.
-            });
+                if (improved) {
+                    upperBound = currentUpperBound();
+                }
+            }
         }
     }
 

@@ -1,6 +1,7 @@
 package com.conveyal.analysis.components.broker;
 
 import com.conveyal.analysis.components.Component;
+import com.conveyal.analysis.components.TaskScheduler;
 import com.conveyal.analysis.components.WorkerLauncher;
 import com.conveyal.analysis.components.eventbus.ErrorEvent;
 import com.conveyal.analysis.components.eventbus.EventBus;
@@ -98,6 +99,7 @@ public class Broker implements Component {
     private final FileStorage fileStorage;
     private final EventBus eventBus;
     private final WorkerLauncher workerLauncher;
+    private final TaskScheduler taskScheduler;
 
     private final ListMultimap<WorkerCategory, Job> jobs = MultimapBuilder.hashKeys().arrayListValues().build();
 
@@ -126,20 +128,30 @@ public class Broker implements Component {
     /** These objects piece together results received from workers into one regional analysis result file per job. */
     private Map<String, MultiOriginAssembler> resultAssemblers = new HashMap<>();
 
-    public Broker (Config config, FileStorage fileStorage, EventBus eventBus, WorkerLauncher workerLauncher) {
+    public Broker (
+            Config config,
+            FileStorage fileStorage,
+            EventBus eventBus,
+            WorkerLauncher workerLauncher,
+            TaskScheduler taskScheduler
+    ) {
         this.config = config;
         this.fileStorage = fileStorage;
         this.eventBus = eventBus;
         this.workerLauncher = workerLauncher;
+        this.taskScheduler = taskScheduler;
     }
 
     /**
      * Enqueue a set of tasks for a regional analysis.
      * Only a single task is passed in, which the broker will expand into all the individual tasks for a regional job.
+     * This method as a whole is not synchronized, only its critical section. Its slowest steps (storing the scenario,
+     * requesting a worker, and creating the result files) do not hold the broker lock to avoid blocking worker polling.
      */
-    public synchronized void enqueueTasksForRegionalJob (RegionalAnalysis regionalAnalysis) {
+    public void enqueueTasksForRegionalJob (RegionalAnalysis regionalAnalysis) {
 
         // Make a copy of the regional task inside the RegionalAnalysis, replacing the scenario with a scenario ID.
+        // This also stores the scenario for retrieval by workers.
         RegionalTask templateTask = templateTaskFromRegionalAnalysis(regionalAnalysis);
 
         LOG.info("Enqueuing tasks for job {} using template task.", templateTask.jobId);
@@ -148,8 +160,7 @@ public class Broker implements Component {
             throw new RuntimeException("Enqueued duplicate job " + templateTask.jobId);
         }
         // Create the Job object to share with the MultiOriginAssembler, but defer adding this job to the Multimap of
-        // active jobs until we're sure the result assembler was constructed without any errors. Always add and remove
-        // the Job and corresponding MultiOriginAssembler as a unit in the same synchronized block of code (see #887).
+        // active jobs until we're sure the result assembler was constructed without any errors.
         WorkerTags workerTags = WorkerTags.fromRegionalAnalysis(regionalAnalysis);
         Job job = new Job(templateTask, workerTags);
 
@@ -164,11 +175,19 @@ public class Broker implements Component {
         // Register the regional job so results received from multiple workers can be assembled into one file.
         // If any parameters fail checks here, an exception may cause this method to exit early.
         // TODO encapsulate MultiOriginAssemblers in a new Component
-        MultiOriginAssembler assembler = new MultiOriginAssembler(regionalAnalysis, job, fileStorage);
-        resultAssemblers.put(templateTask.jobId, assembler);
+        MultiOriginAssembler assembler = new MultiOriginAssembler(regionalAnalysis, job, fileStorage, taskScheduler);
 
-        // A MultiOriginAssembler was successfully put in place. It's now safe to register and start the Job.
-        jobs.put(job.workerCategory, job);
+        // A MultiOriginAssembler was successfully created. It is now safe to register and start the Job. Always add
+        // and remove the Job and corresponding MultiOriginAssembler as a unit in the same synchronized block of code
+        // (see #887). Only this step holds the broker lock.
+        synchronized (this) {
+            // Now that we hold the lock, check again in case the same job was simultaneously enqueued by another thread.
+            if (findJob(templateTask.jobId) != null) {
+                throw new RuntimeException("Enqueued duplicate job " + templateTask.jobId);
+            }
+            resultAssemblers.put(templateTask.jobId, assembler);
+            jobs.put(job.workerCategory, job);
+        }
         eventBus.send(new RegionalAnalysisEvent(templateTask.jobId, STARTED).forUser(workerTags.user, workerTags.group));
     }
 
@@ -195,8 +214,7 @@ public class Broker implements Component {
         try {
             File localScenario = FileUtils.createScratchFile("json");
             JsonUtil.objectMapper.writeValue(localScenario, scenario);
-            // FIXME this is using a network service in a method called from a synchronized broker method.
-            //  Move file into storage before entering the synchronized block.
+            // This method uses a potentially very slow network service, so must not be called while holding the lock.
             fileStorage.moveIntoStorage(fileStorageKey, localScenario);
         } catch (IOException e) {
             LOG.error("Error storing scenario for retrieval by workers.", e);
@@ -479,10 +497,9 @@ public class Broker implements Component {
                 // results from spurious redeliveries, before the assembler is busy finalizing and uploading results.
                 markTaskCompleted(job, workResult.taskId);
             }
-            // Unlike everything above, result assembly (like starting workers below) does not synchronize on the broker.
-            // It contains some slow nested operations to move completed results into storage. Really we should not do
-            // these things synchronously in an HTTP handler called by the worker. We should probably synchronize this
-            // entire method, then somehow enqueue slower async completion and cleanup tasks in the caller.
+            // Unlike the above block, result assembly does not synchronize on the broker. When the last result of a
+            // job arrives, the assembler compresses and stores the result files in a background task, which can take
+            // minutes. This thread is handling a worker poll and must return promptly.
             assembler.handleMessage(workResult);
         } catch (Throwable t) {
             recordJobError(job, ExceptionUtils.stackTraceString(t));

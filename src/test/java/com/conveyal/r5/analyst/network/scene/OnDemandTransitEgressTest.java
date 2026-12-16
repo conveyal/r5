@@ -23,6 +23,7 @@ import static com.conveyal.r5.analyst.network.scene.SceneRouting.NOON;
 import static com.conveyal.r5.api.util.LegMode.ON_DEMAND;
 import static com.conveyal.r5.api.util.LegMode.WALK;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// Tests of riding on-demand services as egress legs after scheduled transit.
@@ -232,6 +233,29 @@ public class OnDemandTransitEgressTest {
             EnumSet.of(WALK), EnumSet.of(WALK, ON_DEMAND), ZONE)[0];
         assertTrue(onBase >= 35, "Without any service the zone is reached on foot, not in " + onBase + " minutes.");
         assertTrue(onScenario <= 25, "The modification's service should carry riders from the bus, not in " + onScenario);
+    }
+
+    /// A request with ON_DEMAND among its access and egress modes completes on a network that has
+    /// scheduled transit but no on-demand data at all. The rider takes the bus from the far
+    /// junction to the hub and walks to a destination beside the hub junction, in the same time
+    /// as without ON_DEMAND. The scene has the same streets and bus as feederWithReturnBus but
+    /// no polygons. A feed containing polygons yields an empty on-demand index even when it has
+    /// no on-demand services, and this test requires a network with no index at all.
+    @Test
+    void noOnDemandData () {
+        Scene scene = new Scene();
+        AddOnDemandTest.feederStreets(scene);
+        SceneStop hubStop = scene.stop("hub-stop", 2510, 10);
+        SceneStop farStop = scene.stop("far-stop", 12510, 10);
+        scene.route("bus").stops(farStop, hubStop).hopSeconds(600).departures(WINDOW_START, WINDOW_END, 600);
+        TransportNetwork network = scene.buildNetwork();
+        assertNull(network.transitLayer.onDemandIndex, "The network should have no on-demand index.");
+        double[] hub = {2500, 20};
+        int walked = minutesByTransit(network, scene, FAR[0], FAR[1], EnumSet.of(WALK), hub)[0];
+        int requested = minutesByTransit(network, scene, FAR[0], FAR[1],
+            EnumSet.of(WALK, ON_DEMAND), EnumSet.of(WALK, ON_DEMAND), hub)[0];
+        assertTrue(walked <= 25, "The bus should carry the rider to the hub, not in " + walked + " minutes.");
+        assertEquals(walked, requested, "Requesting ON_DEMAND should not change the travel time.");
     }
 
     /// An on-demand service using bicycles carries alighting riders at the bike speed of the

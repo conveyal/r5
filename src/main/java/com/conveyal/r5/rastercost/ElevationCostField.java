@@ -2,7 +2,7 @@ package com.conveyal.r5.rastercost;
 
 import com.conveyal.r5.streets.EdgeStore;
 import gnu.trove.list.TFloatList;
-import gnu.trove.list.TIntList;
+import gnu.trove.list.TShortList;
 import gnu.trove.list.array.TFloatArrayList;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -41,10 +41,27 @@ public class ElevationCostField implements CostField, Serializable {
     private static final Logger LOG = LoggerFactory.getLogger(ElevationCostField.class);
 
     /**
-     * This is actually independent of inputScale. Elevations are stored as int decimeters, not shorts: decimeters
-     * overflow a short above 3276.7 m (e.g. La Paz, Cusco), which created fake cliffs.
+     * This is actually independent of inputScale. It's an attempt to keep the storage of elevation data down to a
+     * reasonable size since we are keeping a profile for every edge just to facilitate splitting them. Note that
+     * vertexElevationsDecimeters is a TShortList and elevationProfilesDecimeters contains short arrays, so all our
+     * elevation measurements take half as much space as 32 bit ints or a quarter as much as double precision floats.
+     * See ELEVATION_OFFSET_DECIMETERS for the range this covers. This may be considered premature or misguided
+     * optimization, its effectiveness should be evaluated.
      */
     public static final double DECIMETERS_PER_METER = 10;
+
+    /** Lowest storable elevation: -500 m, below the lowest land and roads (Dead Sea shore, about -440 m). */
+    public static final int MIN_ELEVATION_DECIMETERS = -5000;
+
+    /**
+     * A short holds a span of only 6553.5 m in decimeters, so elevations are stored minus this offset, which maps
+     * MIN_ELEVATION_DECIMETERS to Short.MIN_VALUE. Elevations outside the storable range are clamped to it.
+     * Only differences between stored elevations are used, so the offset never needs to be added back.
+     */
+    public static final int ELEVATION_OFFSET_DECIMETERS = MIN_ELEVATION_DECIMETERS - Short.MIN_VALUE;
+
+    /** Highest storable elevation: 6053.5 m, above the highest roads (about 5800 m). */
+    public static final int MAX_ELEVATION_DECIMETERS = Short.MAX_VALUE + ELEVATION_OFFSET_DECIMETERS;
 
     private final ElevationCostCalculator costCalculator;
 
@@ -71,13 +88,13 @@ public class ElevationCostField implements CostField, Serializable {
     }
 
     /**
-     * The elevation of each vertex in the network in decimeters.
+     * The elevation of each vertex in the network in decimeters, minus ELEVATION_OFFSET_DECIMETERS.
      * This could be relative to the geoid or the spheroid depending on your data source.
      * It doesn't matter as long as only relative heights are used.
      */
-    public TIntList vertexElevationsDecimeters;
+    public TShortList vertexElevationsDecimeters;
 
-    /** Perform the conversion from decimeters to meters. */
+    /** Perform the conversion from decimeters to meters. The result is still shifted by the storage offset. */
     private double getVertexElevationMeters (int vidx) {
         return vertexElevationsDecimeters.get(vidx) / DECIMETERS_PER_METER;
     };
@@ -86,9 +103,9 @@ public class ElevationCostField implements CostField, Serializable {
      * Vertical elevation values for points along edges. One entry for each edge PAIR. These do not include the
      * elevation of the start and end vertices, only evenly-spaced points along the interior of the edge geometry.
      * Edges that are short enough will not contain any interior points, and will have an empty array (not null).
-     * Units are decimeters.
+     * Units are decimeters minus ELEVATION_OFFSET_DECIMETERS, as in vertexElevationsDecimeters.
      */
-    public List<int[]> elevationProfilesDecimeters;
+    public List<short[]> elevationProfilesDecimeters;
 
     /**
      * For each edge in the network (not edge pair), a traversal time multiplier.
@@ -116,7 +133,7 @@ public class ElevationCostField implements CostField, Serializable {
         int endVertex = edge.getEdgeStore().toVertices.get(pairIndex);
         int i = 0;
         double prevElevationMeters = getVertexElevationMeters(startVertex);
-        for (int elevationDecimeters : elevationProfilesDecimeters.get(pairIndex)) {
+        for (short elevationDecimeters : elevationProfilesDecimeters.get(pairIndex)) {
             final double elevationMeters = elevationDecimeters / DECIMETERS_PER_METER;
             final double elevationChangeMeters = delta(prevElevationMeters, elevationMeters, invert);
             consumer.consumeElevationSegment(i, ELEVATION_SAMPLE_SPACING_METERS, elevationChangeMeters);

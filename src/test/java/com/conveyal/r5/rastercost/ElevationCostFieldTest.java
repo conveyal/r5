@@ -41,7 +41,7 @@ public class ElevationCostFieldTest {
         EdgeStore edgeStore = streetLayer.edgeStore;
         edgeStore.addStreetPair(a, b, lengthMm, -1);
         ElevationCostField field = new ElevationCostField(calculator, 1);
-        field.vertexElevationsDecimeters = ElevationLoader.toDecimeterTIntArrayList(new double[] {fromM, toM});
+        field.vertexElevationsDecimeters = ElevationLoader.toDecimeterTShortArrayList(new double[] {fromM, toM});
         field.elevationProfilesDecimeters = List.of(ElevationLoader.toDecimeterArray(profileM));
         field.computeWeightedAverages(edgeStore);
         edgeStore.costFields = List.of(field);
@@ -60,6 +60,18 @@ public class ElevationCostFieldTest {
         assertEquals(pace(0.1) - 1, edgeFactor(edge), 1e-5);
         edge.advance(); // backward edge: the same profile downhill
         assertEquals(pace(-0.1) - 1, edgeFactor(edge), 1e-5);
+    }
+
+    @Test
+    void elevationsOutsideStorableRangeAreClamped () {
+        // Differences survive across the old short limit (3276.7 m), e.g. from La Paz up to El Alto.
+        assertEquals(10_000, ElevationLoader.toStoredDecimeters(4000) - ElevationLoader.toStoredDecimeters(3000));
+        // Raster no-data (-32768 in SRTM) and summits are clamped to -500 m and 6053.5 m instead of wrapping around.
+        assertEquals(Short.MIN_VALUE, ElevationLoader.toStoredDecimeters(-32768));
+        assertEquals(Short.MIN_VALUE, ElevationLoader.toStoredDecimeters(-500));
+        assertEquals(Short.MIN_VALUE + 1, ElevationLoader.toStoredDecimeters(-499.9));
+        assertEquals(Short.MAX_VALUE, ElevationLoader.toStoredDecimeters(6053.5));
+        assertEquals(Short.MAX_VALUE, ElevationLoader.toStoredDecimeters(8849));
     }
 
     @Test
@@ -94,8 +106,8 @@ public class ElevationCostFieldTest {
         double[] vertexElevations = new double[nVertices];
         for (int v = 0; v < nVertices; v++) vertexElevations[v] = (v % 2 == 0) ? 3280 : -100;
         ElevationCostField field = new ElevationCostField(new ToblerCalculator(), 1);
-        field.vertexElevationsDecimeters = ElevationLoader.toDecimeterTIntArrayList(vertexElevations);
-        List<int[]> profiles = new ArrayList<>();
+        field.vertexElevationsDecimeters = ElevationLoader.toDecimeterTShortArrayList(vertexElevations);
+        List<short[]> profiles = new ArrayList<>();
         for (int ep = 0; ep < edgeStore.nEdgePairs(); ep++) {
             int nSamples = edgeStore.getCursor(ep * 2).getLengthMm() / 10_000;
             double[] profile = new double[nSamples];

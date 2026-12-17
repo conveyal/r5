@@ -360,7 +360,7 @@ public class StreetRouter implements Cloneable {
      * @return true if an edge was found near the specified coordinate
      */
     public boolean setOrigin (double lat, double lon) {
-        Split split = streetLayer.findSplit(lat, lon, StreetLayer.LINK_RADIUS_METERS, streetMode);
+        Split split = streetLayer.findSplit(lat, lon, streetLayer.pointsetLinkRadiusMeters, streetMode);
         if (split == null) {
             LOG.info("No street was found near the specified origin point of {}, {}.", lat, lon);
             return false;
@@ -501,7 +501,7 @@ public class StreetRouter implements Cloneable {
      * @return true if edge was found near wanted coordinate
      */
     public boolean setDestination (double lat, double lon) {
-        this.destinationSplit = streetLayer.findSplit(lat, lon, StreetLayer.LINK_RADIUS_METERS, streetMode);
+        this.destinationSplit = streetLayer.findSplit(lat, lon, streetLayer.pointsetLinkRadiusMeters, streetMode);
         return this.destinationSplit != null;
     }
 
@@ -895,7 +895,7 @@ public class StreetRouter implements Cloneable {
      * @return
      */
     public State getState(double lat, double lon) {
-        Split split = streetLayer.findSplit(lat, lon, StreetLayer.LINK_RADIUS_METERS, streetMode);
+        Split split = streetLayer.findSplit(lat, lon, streetLayer.pointsetLinkRadiusMeters, streetMode);
         if (split == null) {
             LOG.info("No street was found near the specified origin point of {}, {}.", lat, lon);
             return null;
@@ -1492,7 +1492,7 @@ public class StreetRouter implements Cloneable {
     /// access search should provide a reasonable fallback.
     private void injectOriginSeed (OnDemandPlaceFilter pickUpPlace, OnDemand od, int midTime) {
         if (Double.isNaN(originLat)) return; // The search was seeded from vertices, not a point.
-        Split split = streetLayer.findSplit(originLat, originLon, StreetLayer.LINK_RADIUS_METERS, od.streetMode);
+        Split split = streetLayer.findSplit(originLat, originLon, streetLayer.pointsetLinkRadiusMeters, od.streetMode);
         if (split == null) return;
         if (!pickUpPlace.containsPoint(originLat, originLon, split)) return;
         int walkSeconds = (int) (split.distanceToEdge_mm / (profileRequest.walkSpeed * 1000));

@@ -6,6 +6,7 @@ import com.conveyal.r5.common.GeometryUtils;
 import com.conveyal.r5.profile.StreetMode;
 import com.conveyal.r5.transit.TransitLayer;
 import com.conveyal.r5.util.LambdaCounter;
+import gnu.trove.iterator.TIntIntIterator;
 import gnu.trove.list.TIntList;
 import gnu.trove.list.array.TIntArrayList;
 import gnu.trove.map.TIntIntMap;
@@ -94,8 +95,11 @@ public class EgressCostTable implements Serializable {
     public List<int[]> stopToPointLinkageCostTables;
 
     /**
-     * For each PointSet point, the transit stops from which it can be reached as a map from StopID to distance or time
-     * (i.e. "cost"). For walk and bike, distance is in millimeters; for car, distance is actually time in seconds.
+     * For each PointSet point, the transit stops from which it can be reached, with their distance or time (i.e.
+     * "cost"), as interleaved (stop, cost) pairs sorted by ascending cost: [stop0, cost0, stop1, cost1, ...], or null if
+     * no stop is nearby. For walk and bike, distance is in millimeters; for car, distance is actually time in seconds.
+     * Visiting stops in this order allows PerTargetPropagater to stop early once no remaining stop can improve any
+     * travel time.
      *
      * This is a transposed version of stopToPointLinkageCostTables for direct use in propagation. This is used in
      * PerTargetPropagator to find all the stops near a particular point (grid cell) so we can perform propagation to
@@ -109,7 +113,7 @@ public class EgressCostTable implements Serializable {
      * However, keeping both of these in memory is a huge waste of space. The cost tables are one of the largest and
      * most problematic objects in our application from a memory consumption (and S3 data transfer) point of view.
      */
-    private transient List<TIntIntMap> pointToStopLinkageCostTables;
+    private transient List<int[]> pointToStopLinkageCostTables;
 
 
     /**
@@ -431,15 +435,48 @@ public class EgressCostTable implements Serializable {
                 stopToPointTables.set(stop, null);
             }
             // Make the transposed table available to propagation.
-            this.pointToStopLinkageCostTables = Arrays.asList(result);
+            this.pointToStopLinkageCostTables = Arrays.asList(sortByCost(result));
         }
     }
 
     /**
-     * You should first call destructivelyTransposeForPropagationAsNeeded before calling this method.
-     * @return for the given destination point index, a map from stop_index -> cost_to_reach_point for all nearby stops
+     * For each point, flatten its stop -> cost map into an array of (stop, cost) pairs sorted by ascending cost.
+     * Costs are non-negative, so sorting packed (cost, stop) longs orders primarily by cost, with the stop index as a
+     * deterministic tie-breaker.
+     * Each map is released once flattened, to limit peak memory.
      */
-    public TIntIntMap getCostTableForPoint (int pointIndex) {
+    private static int[][] sortByCost (TIntIntMap[] pointToStopCosts) {
+        int[][] result = new int[pointToStopCosts.length][];
+        for (int point = 0; point < pointToStopCosts.length; point++) {
+            TIntIntMap costs = pointToStopCosts[point];
+            if (costs == null || costs.isEmpty()) {
+                continue;
+            }
+            long[] packed = new long[costs.size()];
+            TIntIntIterator it = costs.iterator();
+            for (int i = 0; i < packed.length; i++) {
+                it.advance();
+                packed[i] = (((long) it.value()) << 32) | (it.key() & 0xffffffffL);
+            }
+            Arrays.sort(packed);
+            int[] pairs = new int[2 * packed.length];
+            for (int i = 0; i < packed.length; i++) {
+                pairs[2 * i] = (int) (packed[i] & 0xffffffffL);
+                pairs[2 * i + 1] = (int) (packed[i] >>> 32);
+            }
+            result[point] = pairs;
+            pointToStopCosts[point] = null;
+        }
+        return result;
+    }
+
+    /**
+     * You should first call destructivelyTransposeForPropagationAsNeeded before calling this method.
+     * @return for the given destination point index, the nearby stops as interleaved (stop_index, cost) pairs
+     *         sorted by ascending cost, or null if there are no nearby stops. The array is shared by all callers
+     *         and must not be modified.
+     */
+    public int[] getCostTableForPoint (int pointIndex) {
         return pointToStopLinkageCostTables.get(pointIndex);
     }
 

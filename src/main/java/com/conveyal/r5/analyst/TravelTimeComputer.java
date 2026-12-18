@@ -23,7 +23,6 @@ import com.conveyal.r5.streets.Split;
 import com.conveyal.r5.streets.StreetRouter;
 import com.conveyal.r5.transit.TransportNetwork;
 import com.conveyal.r5.transit.path.Path;
-import gnu.trove.map.TIntIntMap;
 import org.locationtech.jts.geom.Envelope;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -418,12 +417,11 @@ public class TravelTimeComputer {
             EgressCostTable egressCostTable = linkage.getEgressCostTable();
             egressCostTable.destructivelyTransposeForPropagationAsNeeded();
             for (int target = firstTarget; target < lastTargetExclusive; target++) {
-                TIntIntMap costTable = egressCostTable.getCostTableForPoint(target);
-                if (costTable != null) {
-                    costTable.forEachKey(stop -> {
-                        stops.set(stop);
-                        return true;
-                    });
+                int[] stopsAndCosts = egressCostTable.getCostTableForPoint(target);
+                if (stopsAndCosts != null) {
+                    for (int i = 0; i < stopsAndCosts.length; i += 2) {
+                        stops.set(stopsAndCosts[i]);
+                    }
                 }
             }
         }

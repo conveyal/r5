@@ -45,10 +45,23 @@ public class ElevationCostField implements CostField, Serializable {
      * reasonable size since we are keeping a profile for every edge just to facilitate splitting them. Note that
      * vertexElevationsDecimeters is a TShortList and elevationProfilesDecimeters contains short arrays, so all our
      * elevation measurements take half as much space as 32 bit ints or a quarter as much as double precision floats.
-     * 2^15/10 meters is enough to store all elevations outside very high mountain passes. This may be considered
-     * premature or misguided optimization, its effectiveness should be evaluated.
+     * See ELEVATION_OFFSET_DECIMETERS for the range this covers. This may be considered premature or misguided
+     * optimization, its effectiveness should be evaluated.
      */
     public static final double DECIMETERS_PER_METER = 10;
+
+    /** Lowest storable elevation: -500 m, below the lowest land and roads (Dead Sea shore, about -440 m). */
+    public static final int MIN_ELEVATION_DECIMETERS = -5000;
+
+    /**
+     * A short holds a span of only 6553.5 m in decimeters, so elevations are stored minus this offset, which maps
+     * MIN_ELEVATION_DECIMETERS to Short.MIN_VALUE. Elevations outside the storable range are clamped to it.
+     * Only differences between stored elevations are used, so the offset never needs to be added back.
+     */
+    public static final int ELEVATION_OFFSET_DECIMETERS = MIN_ELEVATION_DECIMETERS - Short.MIN_VALUE;
+
+    /** Highest storable elevation: 6053.5 m, above the highest roads (about 5800 m). */
+    public static final int MAX_ELEVATION_DECIMETERS = Short.MAX_VALUE + ELEVATION_OFFSET_DECIMETERS;
 
     private final ElevationCostCalculator costCalculator;
 
@@ -75,13 +88,13 @@ public class ElevationCostField implements CostField, Serializable {
     }
 
     /**
-     * The elevation of each vertex in the network in decimeters.
+     * The elevation of each vertex in the network in decimeters, minus ELEVATION_OFFSET_DECIMETERS.
      * This could be relative to the geoid or the spheroid depending on your data source.
      * It doesn't matter as long as only relative heights are used.
      */
     public TShortList vertexElevationsDecimeters;
 
-    /** Perform the conversion from decimeters to meters. */
+    /** Perform the conversion from decimeters to meters. The result is still shifted by the storage offset. */
     private double getVertexElevationMeters (int vidx) {
         return vertexElevationsDecimeters.get(vidx) / DECIMETERS_PER_METER;
     };
@@ -90,7 +103,7 @@ public class ElevationCostField implements CostField, Serializable {
      * Vertical elevation values for points along edges. One entry for each edge PAIR. These do not include the
      * elevation of the start and end vertices, only evenly-spaced points along the interior of the edge geometry.
      * Edges that are short enough will not contain any interior points, and will have an empty array (not null).
-     * Units are decimeters, which fit in a 16-bit signed integer for all but the highest mountain roads in the world.
+     * Units are decimeters minus ELEVATION_OFFSET_DECIMETERS, as in vertexElevationsDecimeters.
      */
     public List<short[]> elevationProfilesDecimeters;
 
@@ -129,10 +142,10 @@ public class ElevationCostField implements CostField, Serializable {
             prevElevationMeters = elevationMeters;
         }
         // The remainder may be slightly larger than the normal sample spacing due to differing distance approximations.
-        if (remainingMeters >= 0 && remainingMeters <= ELEVATION_SAMPLE_SPACING_METERS + 0.5) {
+        if (remainingMeters > 0 && remainingMeters <= ELEVATION_SAMPLE_SPACING_METERS + 0.5) {
             final double elevationChangeMeters = delta(prevElevationMeters, getVertexElevationMeters(endVertex), invert);
             consumer.consumeElevationSegment(i, remainingMeters, elevationChangeMeters);
-        } else {
+        } else if (remainingMeters != 0) { // A zero-length remainder adds nothing (and would yield 0/0 = NaN).
             LOG.warn("Unexpected remainder {} m on edge of length {} m", remainingMeters, edge.getLengthM());
         }
     }

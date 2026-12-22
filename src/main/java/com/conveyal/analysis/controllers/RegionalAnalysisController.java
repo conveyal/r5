@@ -5,6 +5,7 @@ import com.conveyal.analysis.SelectingGridReducer;
 import com.conveyal.analysis.UserPermissions;
 import com.conveyal.analysis.components.TaskScheduler;
 import com.conveyal.analysis.components.broker.Broker;
+import com.conveyal.analysis.components.broker.Job;
 import com.conveyal.analysis.components.broker.JobStatus;
 import com.conveyal.analysis.models.AnalysisRequest;
 import com.conveyal.analysis.models.Model;
@@ -24,6 +25,7 @@ import com.conveyal.r5.analyst.FreeFormPointSet;
 import com.conveyal.r5.analyst.Grid;
 import com.conveyal.r5.analyst.PointSet;
 import com.conveyal.r5.analyst.PointSetCache;
+import com.conveyal.r5.analyst.cluster.PathResult;
 import com.conveyal.r5.analyst.cluster.RegionalTask;
 import com.conveyal.r5.analyst.progress.Task;
 import com.conveyal.r5.util.SemVer;
@@ -86,6 +88,17 @@ public class RegionalAnalysisController implements HttpController {
      * The highest one is half our absolute upper limit of 120 minutes, which should by default save compute time.
      */
     public static final int[] DEFAULT_CUTOFFS = new int[] {5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60};
+
+    /// The most freeform destinations allowed in a regional analysis that records travel times in a CSV file.
+    private static final int MAX_FREEFORM_DESTINATIONS = 4_000_000;
+
+    /// The most origin-destination pairs allowed in a regional analysis that records travel times in a CSV file.
+    private static final long MAX_FREEFORM_OD_PAIRS = 16_000_000;
+
+    /// The most origin-destination pairs allowed in a regional analysis that records paths in a CSV file.
+    /// Path results have several rows per pair, so this limit is lower than the one for travel times.
+    /// The most destinations per origin is PathResult.MAX_PATH_DESTINATIONS, which workers also enforce.
+    private static final long MAX_PATH_OD_PAIRS = 8_000_000;
 
     private static final Logger LOG = LoggerFactory.getLogger(RegionalAnalysisController.class);
 
@@ -593,6 +606,7 @@ public class RegionalAnalysisController implements HttpController {
                 "recordTimes can only be used with a single destination pointset, which must be freeform (non-grid)."
             );
         }
+        checkCsvResultSize(task);
         if (task.includeTemporalDensity) {
             task.validateDualAccessThresholds();
 
@@ -649,6 +663,34 @@ public class RegionalAnalysisController implements HttpController {
         Persistence.regionalAnalyses.modifiyWithoutUpdatingLock(regionalAnalysis);
 
         return regionalAnalysis;
+    }
+
+    /// Rejects a regional analysis whose CSV results would be too large. Travel time and path results have rows for
+    /// every origin-destination pair, so they are limited by the number of destinations and the number of
+    /// pairs. This is checked before the regional analysis is saved to the database and before workers are
+    /// requested. It applies only to freeform destinations, which must already be loaded into the task.
+    private static void checkCsvResultSize (RegionalTask task) {
+        if (task.makeTauiSite || !task.destinationPointSetKeys[0].endsWith(FileStorageFormat.FREEFORM.extension)) {
+            return;
+        }
+        int nDestinations = task.destinationPointSets[0].featureCount();
+        int nOrigins = Job.nOrigins(task);
+        // The product is computed as a long because it can exceed the range of an int.
+        long nODPairs = task.oneToOne ? nOrigins : (long) nOrigins * nDestinations;
+        if (task.recordTimes &&
+            (nDestinations > MAX_FREEFORM_DESTINATIONS || nODPairs > MAX_FREEFORM_OD_PAIRS)) {
+            throw AnalysisServerException.badRequest(String.format(
+                "Travel time results limited to %d destinations and %d origin-destination pairs.",
+                MAX_FREEFORM_DESTINATIONS, MAX_FREEFORM_OD_PAIRS
+            ));
+        }
+        if (task.includePathResults &&
+            (nDestinations > PathResult.MAX_PATH_DESTINATIONS || nODPairs > MAX_PATH_OD_PAIRS)) {
+            throw AnalysisServerException.badRequest(String.format(
+                "Path results limited to %d destinations and %d origin-destination pairs.",
+                PathResult.MAX_PATH_DESTINATIONS, MAX_PATH_OD_PAIRS
+            ));
+        }
     }
 
     /// Deprecated because the UI does not call this endpoint. The UI updates regional analysis

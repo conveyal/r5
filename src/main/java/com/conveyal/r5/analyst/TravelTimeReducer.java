@@ -180,10 +180,16 @@ public class TravelTimeReducer {
      * <p>
      * The formula given on Wikipedia next to definition cited above uses ceiling for one-based indexes. It is
      * tempting to just truncate to ints instead of ceiling but this gives different results on integer
-     * boundaries.
+     * boundaries. We compute the ceiling in exact 64-bit integer arithmetic rather than floating point. In floating
+     * point, the ceiling overshoots by one when percentile * nElements is an exact multiple of 100 but the computed
+     * product rounds above that integer (for example {@code 7 / 100.0 * 100 == 7.000000000000001}).
+     * <p>
+     * With zero elements (a zero-length departure window, which only street-only results use) this returns -1, as
+     * before. That index is never read.
      */
-    private static int findPercentileIndex(int nElements, double percentile) {
-        return (int)(Math.ceil(percentile / 100 * nElements) - 1);
+    static int findPercentileIndex(int nElements, int percentile) {
+        checkArgument(percentile > 0 && percentile <= 100, "Percentile must be in range [1, 100].");
+        return (int) (Math.ceilDiv((long) percentile * nElements, 100L) - 1L);
     }
 
     /**

@@ -88,7 +88,7 @@ public class StreetLayer implements Serializable, Cloneable {
      * to mind), or islands that are isolated by infrastructure (for example, airport terminals reachable
      * only by transit or driving, for instance BWI or SFO).
      */
-    public static final int MIN_SUBGRAPH_SIZE = 40;
+    public static final int MIN_SUBGRAPH_SIZE = 160;
 
     /**
      * The radius below which we will not split a street, and will instead connect to an existing intersection.

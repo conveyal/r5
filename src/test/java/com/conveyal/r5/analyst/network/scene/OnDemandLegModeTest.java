@@ -22,6 +22,7 @@ import static com.conveyal.r5.api.util.LegMode.CAR;
 import static com.conveyal.r5.api.util.LegMode.ON_DEMAND;
 import static com.conveyal.r5.api.util.LegMode.WALK;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -121,6 +122,23 @@ public class OnDemandLegModeTest {
         int with = minutesTo(network, scene, 500, 20,
             EnumSet.of(WALK, ON_DEMAND), EnumSet.of(WALK, ON_DEMAND), HUB)[0];
         assertEquals(without, with);
+    }
+
+    /// A request with ON_DEMAND among its access and egress modes completes on a network that has
+    /// no on-demand services at all. This test uses the feeder streets without the modification
+    /// that adds services. A destination 100 meters away is reached on foot in a minute or two,
+    /// in the same time as without ON_DEMAND.
+    @Test
+    void noOnDemandData () {
+        Scene scene = new Scene();
+        TransportNetwork network = feederNetwork(scene);
+        assertNull(network.transitLayer.onDemandIndex, "The network should have no on-demand index.");
+        double[] nearby = {600, 20};
+        int walked = minutesTo(network, scene, 500, 20, EnumSet.of(WALK), nearby)[0];
+        int requested = minutesTo(network, scene, 500, 20,
+            EnumSet.of(WALK, ON_DEMAND), EnumSet.of(WALK, ON_DEMAND), nearby)[0];
+        assertTrue(walked <= 2, "A nearby destination should be reached on foot, not in " + walked + " minutes.");
+        assertEquals(walked, requested, "Requesting ON_DEMAND should not change the walking time.");
     }
 
 }

@@ -165,8 +165,21 @@ public class SingleModeTraversalTimes implements Serializable {
     }
 
     public int traversalTimeSeconds (EdgeStore.Edge currentEdge, double speedMetersPerSecond) {
-        // Should we round instead of tuncating to avoid zero travel times?
-        return (int) FastMath.ceil(perceivedTraversalMeters(currentEdge) / speedMetersPerSecond);
+        // Round to ensure that splitting an edge outside R5 (e.g. by adding an intersection in OSM data)
+        // does not change travel time on average. This previously used ceiling, but that could create
+        // travel time increases from new edges: if an edge that previously took ceil(30.5) = 31 seconds to
+        // traverse, if a new way is connected to one of the existing nodes in the exact middle of that way,
+        // the two edges will now take ceil(15.25) + ceil(15.25) = 32 seconds to traverse. Rounding would make that
+        // edge now only take 30 seconds, but it would be equally likely to make an edge increase. For instance,
+        // if the edge instead took round(30.4) = 30 seconds to traverse, but got split into sections of 14.8 and 15.6
+        // seconds - round(14.8) + round(15.6) = 31 seconds.
+
+        // Simulations show that with the rounding, there is a 75% chance of no change to the total length of the
+        // two edges vs the single edge, regardless of where it is split. There is a 12.5% chance of it getting shorter
+        // and a 12.5% chance of getting longer. With ceiling, it is 50/50 whether it stays the same or gets longer.
+        
+        // max with 1 to avoid 0-length edges.
+        return Math.max((int) FastMath.round(perceivedTraversalMeters(currentEdge) / speedMetersPerSecond), 1);
     }
 
     private double perceivedTraversalMeters (EdgeStore.Edge edge) {

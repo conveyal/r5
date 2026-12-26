@@ -14,10 +14,13 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static com.conveyal.r5.rastercost.ElevationCostField.DECIMETERS_PER_METER;
+import static com.conveyal.r5.rastercost.ElevationCostField.ELEVATION_OFFSET_DECIMETERS;
+import static com.conveyal.r5.rastercost.ElevationCostField.MAX_ELEVATION_DECIMETERS;
+import static com.conveyal.r5.rastercost.ElevationCostField.MIN_ELEVATION_DECIMETERS;
 
 /**
- * Note that integer decimeters provide enough resolution to compactly store elevation data up to the highest
- * inhabited places in the world in 16 bit integers. If signed they will not correctly represent places below sea level.
+ * Note that integer decimeters provide enough resolution to compactly store elevation data in 16 bit integers. Stored
+ * relative to an offset, they cover -500 m to 6053.5 m: every road in the world (see ELEVATION_OFFSET_DECIMETERS).
  *
  * Does geotools support mosaicing coverages together?
  */
@@ -78,6 +81,7 @@ public class ElevationLoader implements CostField.Loader<ElevationCostField> {
                 })
                 .map(ElevationLoader::toDecimeterArray)
                 .collect(Collectors.toList());
+        warnClampedElevations(result);
 
         // TODO filter out profiles for edges with near-constant slope. This may be an unnecessary optimization though.
 
@@ -94,7 +98,7 @@ public class ElevationLoader implements CostField.Loader<ElevationCostField> {
     public static TShortArrayList toDecimeterTShortArrayList (double[] doubleArray) {
         TShortArrayList result = new TShortArrayList(doubleArray.length);
         for (double d : doubleArray) {
-            result.add(clampToShort(Math.round(d * DECIMETERS_PER_METER)));
+            result.add(toStoredDecimeters(d));
         }
         return result;
     }
@@ -105,17 +109,48 @@ public class ElevationLoader implements CostField.Loader<ElevationCostField> {
         }
         short[] result = new short[doubleArray.length];
         for (int i = 0; i < doubleArray.length; i++) {
-            result[i] = clampToShort(Math.round(doubleArray[i] * DECIMETERS_PER_METER));
+            result[i] = toStoredDecimeters(doubleArray[i]);
         }
         return result;
     }
 
-    public static short clampToShort (long l) {
-        short s = (short) l;
-        if (s != l) {
-            LOG.warn("int value overflowed short: {}", l);
+    /**
+     * Convert an elevation in meters to its stored form: decimeters minus ELEVATION_OFFSET_DECIMETERS. Elevations
+     * outside the storable range are clamped rather than wrapped around; warnClampedElevations reports them.
+     */
+    public static short toStoredDecimeters (double meters) {
+        long decimeters = Math.round(meters * DECIMETERS_PER_METER);
+        decimeters = Math.max(MIN_ELEVATION_DECIMETERS, Math.min(MAX_ELEVATION_DECIMETERS, decimeters));
+        return (short) (decimeters - ELEVATION_OFFSET_DECIMETERS);
+    }
+
+    /**
+     * Report clamped elevations once per bound rather than once per value. Raster no-data values are not masked:
+     * integer ones below the minimum (e.g. -32768 in SRTM) end up at the minimum, and the gradient clamps in the cost
+     * calculators bound their effect. NaN no-data and points outside the raster still read as 0 m.
+     */
+    private static void warnClampedElevations (ElevationCostField field) {
+        long nAtMin = 0;
+        long nAtMax = 0;
+        for (int v = 0; v < field.vertexElevationsDecimeters.size(); v++) {
+            short stored = field.vertexElevationsDecimeters.get(v);
+            if (stored == Short.MIN_VALUE) nAtMin++;
+            if (stored == Short.MAX_VALUE) nAtMax++;
         }
-        return s;
+        for (short[] profile : field.elevationProfilesDecimeters) {
+            for (short stored : profile) {
+                if (stored == Short.MIN_VALUE) nAtMin++;
+                if (stored == Short.MAX_VALUE) nAtMax++;
+            }
+        }
+        if (nAtMin > 0) {
+            LOG.warn("{} elevation samples were clamped to the storable minimum of {} m. They are probably raster " +
+                    "no-data values.", nAtMin, MIN_ELEVATION_DECIMETERS / DECIMETERS_PER_METER);
+        }
+        if (nAtMax > 0) {
+            LOG.warn("{} elevation samples were clamped to the storable maximum of {} m.",
+                    nAtMax, MAX_ELEVATION_DECIMETERS / DECIMETERS_PER_METER);
+        }
     }
 
 

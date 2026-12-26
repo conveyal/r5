@@ -263,7 +263,6 @@ public class RasterDataSourceSampler {
                 double stepFrac = metersToNextPoint / lengthMeters;
                 currLon += dx * stepFrac;
                 currLat += dy * stepFrac;
-                // Previously: ElevationLoader.clampToShort((int) ...)
                 samples.add(readElevation(currLon, currLat));
                 remainingLengthMeters -= metersToNextPoint;
                 metersToNextPoint = sampleSpacingMeters;

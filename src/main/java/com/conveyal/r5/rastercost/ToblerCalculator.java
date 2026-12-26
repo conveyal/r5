@@ -15,11 +15,16 @@ import org.apache.commons.math3.util.FastMath;
  */
 public class ToblerCalculator implements ElevationCostField.ElevationCostCalculator {
 
+    /** Gradients are clamped to +/- 100% (45 degrees), as MinettiCalculator clamps to +/- 50%. */
+    public static final double MAX_GRADIENT = 1.0;
+
     private double weightedToblerSum = 0;
     private double xDistance = 0;
 
     private static double tobler (double dx, double dy) {
-        return 1.2 * FastMath.exp(-3.5 * FastMath.abs((dy/dx) + 0.05));
+        // DEM steps over very short segments give absurd gradients, whose speed of 0 makes the edge factor infinite.
+        double gradient = Math.max(-MAX_GRADIENT, Math.min(MAX_GRADIENT, dy / dx));
+        return 1.2 * FastMath.exp(-3.5 * FastMath.abs(gradient + 0.05));
     }
 
     @Override
@@ -40,7 +45,8 @@ public class ToblerCalculator implements ElevationCostField.ElevationCostCalcula
      */
     @Override
     public double weightedElevationFactor () {
-        return 1 / (weightedToblerSum / xDistance);
+        // A zero-length edge has no segments: no change instead of 0/0 = NaN.
+        return xDistance > 0 ? 1 / (weightedToblerSum / xDistance) : 1;
     }
 
 }

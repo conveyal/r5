@@ -2,8 +2,8 @@ package com.conveyal.r5.analyst.cluster;
 
 import com.conveyal.analysis.components.WorkerComponents;
 import com.conveyal.r5.analyst.PersistenceBuffer;
+import com.conveyal.r5.analyst.StreetTimesAndModes;
 import com.conveyal.r5.profile.StreetMode;
-import com.conveyal.r5.transit.path.Path;
 import com.conveyal.r5.transit.path.PatternSequence;
 import gnu.trove.iterator.TIntIterator;
 import gnu.trove.list.TIntList;
@@ -124,9 +124,11 @@ public class PathWriter {
         }
     }
 
-    private static byte getSingleByteCode(StreetMode mode){
-        if (mode == StreetMode.WALK) return StandardCharsets.US_ASCII.encode("W").get(0); // WALK
-        if (mode == StreetMode.BICYCLE) return StandardCharsets.US_ASCII.encode("B").get(0); // BICYCLE
+    private static byte getSingleByteCode(StreetTimesAndModes.StreetTimeAndMode timeAndMode){
+        if (!timeAndMode.onDemand) {
+            if (timeAndMode.mode == StreetMode.WALK) return StandardCharsets.US_ASCII.encode("W").get(0); // WALK
+            if (timeAndMode.mode == StreetMode.BICYCLE) return StandardCharsets.US_ASCII.encode("B").get(0); // BICYCLE
+        }
         return StandardCharsets.US_ASCII.encode("C").get(0); // CAR
     };
 
@@ -162,8 +164,8 @@ public class PathWriter {
             dataOutput.writeInt(patternSequenceForIndex.size());
             for (PatternSequence patternSequence : patternSequenceForIndex) {
                 dataOutput.writeInt(patternSequence.patterns.size());
-                dataOutput.write(getSingleByteCode(patternSequence.stopSequence.access.mode));
-                dataOutput.write(getSingleByteCode(patternSequence.stopSequence.egress.mode));
+                dataOutput.write(getSingleByteCode(patternSequence.stopSequence.access));
+                dataOutput.write(getSingleByteCode(patternSequence.stopSequence.egress));
                 for (int i = 0 ; i < patternSequence.patterns.size(); i ++){
                     dataOutput.writeInt(patternSequence.stopSequence.boardStops.get(i));
                     dataOutput.writeInt(patternSequence.patterns.get(i));

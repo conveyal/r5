@@ -527,9 +527,10 @@ public abstract class TraversalPermissionLabeler {
         }
 
         public static Label fromTag (String tag) {
-            //Some access tags are like designated;yes no idea why
-            if (tag.contains(";")) {
-                tag = tag.split(";")[0];
+            // Use the first value, even when it is empty.
+            int separator = tag.indexOf(';');
+            if (separator >= 0) {
+                tag = tag.substring(0, separator);
             }
             tag = tag.toLowerCase().trim();
             if (isTagTrue(tag) || "official".equals(tag)

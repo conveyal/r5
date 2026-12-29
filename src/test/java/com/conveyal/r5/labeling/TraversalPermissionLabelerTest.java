@@ -183,6 +183,18 @@ public class TraversalPermissionLabelerTest {
     }
 
     @Test
+    public void testSemicolonSeparatedPermissions() {
+        Way way = makeOSMWayFromTags("highway=nobikenoped");
+
+        roadFlagComparision(way, "cycleway:right", ";", CAR, CAR);
+        roadFlagComparision(way, "cycleway:left", ";;", CAR, CAR);
+        roadFlagComparision(way, "cycleway:right", ";lane", CAR, CAR);
+        roadFlagComparision(way, "cycleway:left", "lane;no", CAR, BICYCLE_AND_CAR);
+        roadFlagComparision(way, "bicycle", "yes;no", BICYCLE_AND_CAR, BICYCLE_AND_CAR);
+        assertEquals(TraversalPermissionLabeler.Label.UNKNOWN, TraversalPermissionLabeler.Label.fromTag(";;"));
+    }
+
+    @Test
     public void testRoadWithMonodirectionalCycleway() {
         Way osmWay = makeOSMWayFromTags("highway=nobikenoped");
 

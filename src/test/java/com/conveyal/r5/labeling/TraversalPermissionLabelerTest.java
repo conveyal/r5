@@ -231,6 +231,19 @@ public class TraversalPermissionLabelerTest {
 
     }
 
+    /** cycleway:both=no means there is no cycleway on either side, not that cycling is forbidden. */
+    @Test
+    public void testCyclewayBothNo() throws Exception {
+        Way osmWay = makeOSMWayFromTags("oneway=no;highway=residential;cycleway:both=no");
+        roadFlagComparision(osmWay, ALL, ALL);
+
+        // An explicit bicycle tag must not be overridden by cycleway:both=no.
+        osmWay = makeOSMWayFromTags("oneway=no;highway=residential;bicycle=designated;cycleway:both=no");
+        roadFlagComparision(osmWay, ALL, ALL);
+        osmWay = makeOSMWayFromTags("oneway=no;highway=residential;bicycle=no;cycleway:both=no");
+        roadFlagComparision(osmWay, PEDESTRIAN_AND_CAR, PEDESTRIAN_AND_CAR);
+    }
+
     private RoadPermission roadFlagComparision(Way osmWay, EnumSet<EdgeStore.EdgeFlag> forwardExpected,
         EnumSet<EdgeStore.EdgeFlag> backwardExpected) {
         return roadFlagComparision(osmWay, null, null, forwardExpected, backwardExpected);

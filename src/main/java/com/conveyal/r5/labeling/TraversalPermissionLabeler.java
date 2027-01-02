@@ -277,7 +277,13 @@ public abstract class TraversalPermissionLabeler {
                 applyLabel(Node.BICYCLE, label, tree);
             }
         }
-        if (way.hasTag("cycleway:both")) applyLabel(Node.BICYCLE, Label.fromTag(way.getTag("cycleway:both")), tree);
+        if (way.hasTag("cycleway:both")) {
+            Label label = Label.fromTag(way.getTag("cycleway:both"));
+            // As with cycleway=no, the absence of a cycleway on both sides does not forbid cycling.
+            if (label != Label.NO) {
+                applyLabel(Node.BICYCLE, label, tree);
+            }
+        }
         if (way.hasTag("motor_vehicle")) applyLabel(Node.CAR, Label.fromTag(way.getTag("motor_vehicle")), tree);
         // motorcar takes precedence over motor_vehicle
         if (way.hasTag("motorcar")) applyLabel(Node.CAR, Label.fromTag(way.getTag("motorcar")), tree);
